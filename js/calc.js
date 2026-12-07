@@ -1,5 +1,5 @@
 // Arb calculator: Polymarket shares on one side, a Duel stake on the other.
-import { polyCost, polyFee } from './compare.js';
+import { polyCost, receivedFraction } from './compare.js';
 
 /**
  * input: { price, fee, extraPct, odds, mode: 'bank'|'poly'|'duel', amount, roundDuel }
@@ -26,11 +26,11 @@ export function calcArb({ price, fee = null, extraPct = 0, odds, mode = 'bank', 
   shares = Math.floor(shares * 100) / 100;
   if (!(shares > 0 && duelStake > 0) || !Number.isFinite(shares)) return null;
   if (roundDuel === 0 && mode !== 'duel') duelStake = shares * q2;
-  const polyUsd = shares * q1, feeUsd = shares * (polyFee(price, fee) + price * extraPct / 100);
+  const polyUsd = shares * q1, feeUsd = shares * (q1 - price);
   const total = polyUsd + duelStake;
   const winPoly = shares - total, winDuel = duelStake * odds - total;
   return {
-    q1, q2, sum: q1 + q2, shares, polyUsd, feeUsd, duelStake, total,
+    q1, q2, sum: q1 + q2, shares, grossShares: shares / receivedFraction(price, fee), polyUsd, feeUsd, duelStake, total,
     winPoly, winDuel, worst: Math.min(winPoly, winDuel), worstPct: Math.min(winPoly, winDuel) / total * 100,
   };
 }

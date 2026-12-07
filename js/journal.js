@@ -35,7 +35,7 @@ export function saveJournal(list) { try { localStorage.setItem(LS, JSON.stringif
 export function arbEntry(r, { shares, polyUsd, duelStake, price, odds } = {}) {
   return {
     id: uid(), ts: Date.now(), kind: 'arb', title: r.poly.title, start: +r.poly.start, sport: r.poly.sport, label: r.label,
-    polyUrl: r.poly.url, duelUrl: r.duel.url, marketId: r.polyLeg.marketId, token: r.polyLeg.token, tokenIsDuelSide: false,
+    polyUrl: r.poly.url, duelUrl: r.duel.url, venue: r.poly.src, outcomeIndex: r.polyLeg.outcomeIndex, marketId: r.polyLeg.marketId, token: r.polyLeg.token, tokenIsDuelSide: false,
     polyKey: r.poly.id, marketKey: r.market.key, duelIdx: 1 - r.pi,
     poly: { side: r.pSide, price: price ?? r.averagePrice ?? r.polyLeg.price, shares: shares ?? r.polyShares, usd: polyUsd ?? r.polyUsd },
     duel: { side: r.dSide, label: r.duelLeg.label, odds: odds ?? r.duelLeg.price, stake: duelStake ?? r.duelStake },

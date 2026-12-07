@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Вилки Duel ↔ Polymarket</title>
-  <meta name="description" content="Сканер вилок и валуек между Duel.com и Polymarket: киберспорт и спорт">
+  <title>Вилки Duel ↔ Polymarket и Predict.fun</title>
+  <meta name="description" content="Сканер вилок между Duel.com, Polymarket и Predict.fun: киберспорт и спорт">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <script>try { const t = localStorage.getItem('duelpoly.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
   <link rel="stylesheet" href="css/style.css">
@@ -38,6 +38,7 @@
     </section>
     <section>
       <h3>Дисциплины</h3>
+      <label>API-ключ Predict.fun (необязательно)<input id="predictKey" type="password" autocomplete="off"></label>
       <div id="sports" class="checks"></div>
     </section>
     <section>
@@ -46,7 +47,7 @@
       <label>Вилки от, % <input id="minProfit" type="number" step="0.1"></label>
       <label>«Подозрительно» выше, % <input id="maxProfit" type="number" step="0.5" title="Такую вилку проверьте руками: часто это ошибка линии"></label>
       <label>Кэф Duel не старше, мин <input id="maxAgeMin" type="number" min="0" step="1" title="0 — не проверять"></label>
-      <label>Доп. комиссия Polymarket, % <input id="extraPolyPct" type="number" min="0" step="0.1" title="Поверх комиссии рынка (она учитывается сама)"></label>
+      <label>Доп. расходы биржи, % <input id="extraPolyPct" type="number" min="0" step="0.1" title="Поверх комиссии рынка (она учитывается сама)"></label>
     </section>
     <section>
       <h3>Валуйки</h3>
@@ -100,7 +101,7 @@
           <div id="cEmpty" class="sub">Нажмите ▦ в строке вилки — цены подставятся сами.</div>
           <div id="cBody">
             <div class="legs">
-              <div class="leg"><span class="chip poly">Polymarket</span><span id="cPolySide" class="side-name"></span>
+              <div class="leg"><span class="chip poly" id="cPolyVenue">Polymarket</span><span id="cPolySide" class="side-name"></span>
                 <label>цена <input id="cPrice" type="number" step="0.001" min="0" max="1"></label>
                 <span class="leg-out" id="cPolyOut"></span></div>
               <div class="leg"><span class="chip duel">Duel</span><span id="cDuelSide" class="side-name"></span>
@@ -108,7 +109,7 @@
                 <span class="leg-out" id="cDuelOut"></span></div>
             </div>
             <div class="calc-foot">
-              <label>от <select id="cMode"><option value="bank">общего банка</option><option value="poly">суммы на Polymarket</option><option value="duel">ставки на Duel</option></select></label>
+              <label>от <select id="cMode"><option value="bank">общего банка</option><option value="poly">суммы на бирже</option><option value="duel">ставки на Duel</option></select></label>
               <label>$ <input id="cAmount" type="number" min="1" step="1"></label>
               <label>округлить Duel <select id="cRound"><option value="0">нет</option><option value="1">$1</option><option value="5">$5</option><option value="10">$10</option></select></label>
               <span id="cOut" class="calc-total"></span>
@@ -137,7 +138,7 @@
         </section>
 
         <section id="tab-all" class="panel hidden">
-          <p class="note">Все пары «Polymarket + Duel» по общим рынкам, от лучшей суммы к худшей. Сумма &lt; 1 — вилка. Серым — отброшено (причина в колонке «Примечание»).</p>
+          <p class="note">Все пары с Duel по общим рынкам, от лучшей суммы к худшей. Сумма &lt; 1 — вилка. Серым — отброшено (причина в колонке «Примечание»).</p>
           <table class="grid">
             <thead><tr><th>Сумма</th><th>Событие</th><th>Тип ставки</th><th>Примечание</th><th>Открыть</th></tr></thead>
             <tbody id="allBody"></tbody>
@@ -146,17 +147,17 @@
 
         <section id="tab-games" class="panel hidden">
           <h4>Сопоставлены</h4>
-          <table class="grid"><thead><tr><th>Начало</th><th>Polymarket</th><th>Duel</th><th>Общих рынков</th></tr></thead><tbody id="pairBody"></tbody></table>
+          <table class="grid"><thead><tr><th>Начало</th><th>Биржа</th><th>Duel</th><th>Общих рынков</th></tr></thead><tbody id="pairBody"></tbody></table>
           <h4>Под вопросом — вилки по ним не ищутся</h4>
-          <table class="grid"><thead><tr><th>Начало</th><th>Polymarket</th><th>Похоже на Duel</th><th>Почему</th></tr></thead><tbody id="doubtBody"></tbody></table>
+          <table class="grid"><thead><tr><th>Начало</th><th>Биржа</th><th>Похоже на Duel</th><th>Почему</th></tr></thead><tbody id="doubtBody"></tbody></table>
           <h4>Нет на Duel</h4>
-          <table class="grid"><thead><tr><th>Начало</th><th>Polymarket</th></tr></thead><tbody id="aloneBody"></tbody></table>
+          <table class="grid"><thead><tr><th>Начало</th><th>Биржа</th></tr></thead><tbody id="aloneBody"></tbody></table>
         </section>
 
         <section id="tab-journal" class="panel hidden">
           <div class="jhead"><div id="jSummary" class="jsummary"></div>
-            <div><button id="jSettle" class="small">Обновить Polymarket</button> <button id="jCsv" class="small">Скачать CSV</button></div></div>
-          <p class="note">Выплата за акцию загружается из Polymarket. Результат ставки Duel укажите по купону. Прибыль вилки появится после расчёта обеих позиций. CLV — насколько взятый кэф Duel лучше справедливой цены Polymarket перед началом. Журнал хранится в этом браузере.</p>
+            <div><button id="jSettle" class="small">Обновить выплаты</button> <button id="jCsv" class="small">Скачать CSV</button></div></div>
+          <p class="note">Выплата за акцию загружается с биржи. Результат ставки Duel укажите по купону. Прибыль вилки появится после расчёта обеих позиций. CLV — насколько взятый кэф Duel лучше справедливой цены Polymarket перед началом. Журнал хранится в этом браузере.</p>
           <table class="grid">
             <thead><tr><th>Записано</th><th>Событие</th><th>Рынок</th><th>Ставки</th><th>Результат</th><th>Прибыль</th><th></th></tr></thead>
             <tbody id="journalBody"></tbody>
@@ -169,7 +170,7 @@
 
     <aside id="coupon" class="coupon">
       <div class="coupon-head"><b>Купон</b><button id="couponClose" class="icon" aria-label="Закрыть">✕</button></div>
-      <div id="couponBody"><p class="sub">Нажмите на строку вилки или валуйки — здесь появятся обе ставки и стакан Polymarket.</p></div>
+      <div id="couponBody"><p class="sub">Нажмите на строку вилки или валуйки — здесь появятся обе ставки и стакан биржи.</p></div>
     </aside>
   </div>
   <script type="module" src="js/app.js"></script>

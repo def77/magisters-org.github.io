@@ -24,6 +24,7 @@ export function markAlerted(map, id, pct, now = Date.now()) { map.set(id, { pct,
 
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const usd = x => '$' + (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(2));
+const venue = game => game?.src === 'predict' ? 'Predict.fun' : 'Polymarket';
 const when = d => new Date(d).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 export function arbMessage(r, { bankroll, sportLabel = '' } = {}) {
@@ -32,7 +33,7 @@ export function arbMessage(r, { bankroll, sportLabel = '' } = {}) {
     `${esc(sportLabel)}${sportLabel ? ' · ' : ''}<b>${esc(r.poly.title)}</b> · ${when(r.poly.start)}`,
     `${esc(r.label)}`,
     '',
-    `🔵 Polymarket: <b>${esc(r.pSide)}</b> — купить ${r.polyShares.toFixed(2)} акций по ${(r.averagePrice ?? r.polyLeg.price).toFixed(3)} в среднем (≈${usd(r.polyUsd)})`,
+    `🔵 ${venue(r.poly)}: <b>${esc(r.pSide)}</b> — купить ${r.polyShares.toFixed(2)} акций${r.poly.src === 'predict' ? ` после комиссии (заявка ≈${r.grossShares.toFixed(2)})` : ''} по ${(r.averagePrice ?? r.polyLeg.price).toFixed(3)} в среднем (≈${usd(r.polyUsd)})`,
     `🟠 Duel: <b>${esc(r.duelLeg.label)}</b> @${r.duelLeg.price} — ставка ${usd(r.duelStake)}`,
     '',
     `Банк ${usd(bankroll)} → +${usd(r.profitUsd)}${r.maxBank != null ? ` · стакан до ${usd(r.maxBank)}` : ''}`,
@@ -56,31 +57,44 @@ export function valueMessage(v, { valueBank, kellyFraction, sportLabel = '' } = 
   return lines.join('\n');
 }
 
-export const linkButtons = (polyUrl, duelUrl) => ({ inline_keyboard: [[{ text: 'Polymarket ↗', url: polyUrl }, { text: 'Duel ↗', url: duelUrl }]] });
+export const linkButtons = (polyUrl, duelUrl) => ({ inline_keyboard: [[{ text: polyUrl.startsWith('https://predict.fun/') ? 'Predict.fun ↗' : 'Polymarket ↗', url: polyUrl }, { text: 'Duel ↗', url: duelUrl }]] });
 
 /**
- * Send a message. Tries a normal request (Telegram answers with CORS headers, so errors are visible);
- * if the browser blocks it, falls back to a form post the browser always allows (no answer to read).
+ * Resolve queued IDs against current market data directly before each send.
+ * Leave delivery history untouched until the Bot API confirms delivery.
  */
-export async function sendTelegram(token, chatId, text, replyMarkup, fetchImpl = fetch) {
-  const body = { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) };
-  try {
-    const res = await fetchImpl(`${API}${token}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok || j.ok === false) throw Object.assign(new Error(`Telegram: ${j.description || res.status}`), { fromApi: true });
-    return true;
-  } catch (e) {
-    if (e.fromApi) throw e;
-    const form = new URLSearchParams({ chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: 'true' });
-    if (replyMarkup) form.set('reply_markup', JSON.stringify(replyMarkup));
-    await fetchImpl(`${API}${token}/sendMessage`, { method: 'POST', mode: 'no-cors', body: form });
-    return null; // sent, but the answer cannot be read
+export async function drainAlerts(pending, alerted, { lookup, send, pause, persist = saveAlerted, now = Date.now }) {
+  for (const [id, request] of pending) {
+    try {
+      const current = lookup(request);
+      if (!current || !shouldAlert(alerted, id, current.pct, now(), request.options)) continue;
+      await send(current);
+      markAlerted(alerted, id, current.pct, now());
+      persist(alerted, now());
+      await pause();
+    } finally { pending.delete(id); }
   }
+}
+
+export async function sendTelegram(token, chatId, text, replyMarkup, fetchImpl = fetch) {
+  const body = new URLSearchParams({ chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: 'true' });
+  if (replyMarkup) body.set('reply_markup', JSON.stringify(replyMarkup));
+  let response, data;
+  try {
+    response = await fetchImpl(`${API}${token}/sendMessage`, { method: 'POST', body, signal: AbortSignal.timeout(10_000) });
+    data = await response.json();
+  } catch { throw new Error('Telegram: доставка не подтверждена'); }
+  if (!response.ok || data?.ok !== true) {
+    const error = new Error(`Telegram: ${data?.description || response.status || 'доставка не подтверждена'}`);
+    error.retryAfter = Number(data?.parameters?.retry_after) || 0;
+    throw error;
+  }
+  return true;
 }
 
 /** Chat id of the last person who wrote to the bot (to fill the setting in one click). */
 export async function findChatId(token, fetchImpl = fetch) {
-  const res = await fetchImpl(`${API}${token}/getUpdates`);
+  const res = await fetchImpl(`${API}${token}/getUpdates`, { signal: AbortSignal.timeout(10_000) });
   const j = await res.json();
   if (!j.ok) throw new Error(`Telegram: ${j.description || res.status}`);
   const msg = [...(j.result || [])].reverse().map(u => u.message || u.channel_post || u.my_chat_member).find(Boolean);

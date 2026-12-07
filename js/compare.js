@@ -8,9 +8,12 @@ import { marketKey, marketLabel, signed } from './markets.js';
  * Polymarket taker fee per share: rate * (p * (1 - p)) ^ exponent (USDC, on top of the price).
  * Sports at rate 0.05: $1.25 per 100 shares at p = 0.50.
  */
-export const polyFee = (p, fee) => (fee && fee.rate ? fee.rate * Math.pow(p * (1 - p), fee.exponent ?? 1) : 0);
-/** Cost of one share that pays $1, fee included. */
-export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extraPct / 100;
+// Predict.fun withholds outcome shares on a taker buy.
+export const receivedFraction = (p, fee) => fee?.model === 'predict' ? 1 - fee.rate * Math.min(p, 1 - p) / p : 1;
+export const polyFee = (p, fee) => fee?.model === 'predict' ? p / receivedFraction(p, fee) - p
+  : fee?.rate ? fee.rate * Math.pow(p * (1 - p), fee.exponent ?? 1) : 0;
+/** Cost of one net share that pays $1, fee included. */
+export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extraPct / (100 * receivedFraction(p, fee));
 
 /* -------------------------------- matching -------------------------------- */
 
@@ -137,13 +140,14 @@ export function comparePair(pair, books, s = {}, now = Date.now()) {
       row.problems = [];
       if (ask.price < minPrice || ask.price > maxPrice) row.problems.push(`цена Polymarket ${ask.price} — рынок почти решён`);
       if (stale) row.problems.push('нет свежей отметки времени коэффициента Duel');
-      if (pLeg.feeUnknown) row.problems.push('неизвестна комиссия Polymarket');
+      if (pLeg.feeUnknown) row.problems.push('неизвестна комиссия площадки');
       if (s.settlementRisk) row.problems.push(s.settlementRisk);
       if (risk) row.problems.push(risk);
-      if (!ask.fromBook) row.problems.push('нет стакана Polymarket, цена из Gamma');
+      if (!ask.fromBook) row.problems.push('нет стакана, цена из Gamma');
       if (row.sum < 1 && !row.problems.length) {
         Object.assign(row, sizing(row, ask.levels, s));
         if (!row.polyShares || row.belowMin) row.problems.push('недостаточно акций в пределах порога доходности и минимума заявки');
+        if (row.grossPremium < (pLeg.minOrderValue ?? 0)) row.problems.push('сумма заявки меньше минимума площадки');
         if (row.spent) row.profitPct = row.profitUsd / row.spent * 100;
       }
       row.arb = row.profitPct > 0 && row.profitPct >= (s.minProfit ?? 0) && !row.problems.length;
@@ -217,14 +221,14 @@ export function valueBets(pair, books, s = {}, now = Date.now()) {
         i, side: sideLabel(pm, poly.teams, i), duelLeg: { ...dLeg }, fair, problems: [],
       };
       if (risk) row.problems.push(risk);
-      if (!fair) { row.problems.push('нет двустороннего стакана Polymarket'); out.push(row); continue; }
+      if (!fair) { row.problems.push('нет двустороннего стакана'); out.push(row); continue; }
       row.p = fair.p[i];
       row.fairOdds = 1 / row.p;
       row.ev = row.p * dLeg.price - 1;
       row.evPct = row.ev * 100;
-      if (fair.spread > maxSpread) row.problems.push(`спред Polymarket ${fair.spread.toFixed(3)} — цена ненадёжна`);
+      if (fair.spread > maxSpread) row.problems.push(`спред стакана ${fair.spread.toFixed(3)} — цена ненадёжна`);
       const minDepth = s.minDepthUsd ?? 20;
-      if (fair.depth < minDepth) row.problems.push(`в стакане Polymarket у лучших цен меньше ${minDepth} $`);
+      if (fair.depth < minDepth) row.problems.push(`в стакане у лучших цен меньше ${minDepth} $`);
       if (row.p < minP || row.p > 1 - minP) row.problems.push('рынок почти решён');
       if (isStale(dLeg.updated ?? duel.updated, s.maxAgeMin, now)) row.problems.push('нет свежей отметки времени коэффициента Duel');
       const kelly = row.ev > 0 ? row.ev / (dLeg.price - 1) : 0;
@@ -247,19 +251,22 @@ export function sizing(row, levels, s = {}) {
     const q = polyCost(level.price, row.polyLeg.fee, s.extraPolyPct);
     const combined = q + row.qDuel;
     if (combined > limit || combined >= 1) break;
-    maxShares += level.size;
-    maxBank += level.size * combined;
-    const fill = Math.min(level.size, Math.max(0, bank - plannedSpend) / combined);
-    costs.push({ size: fill, price: level.price, q });
+    const fraction = receivedFraction(level.price, row.polyLeg.fee);
+    const netSize = level.size * fraction;
+    maxShares += netSize;
+    maxBank += netSize * combined;
+    const fill = Math.min(netSize, Math.max(0, bank - plannedSpend) / combined);
+    costs.push({ size: fill, price: level.price, q, fraction });
     plannedSpend += fill * combined;
   }
   const polyShares = Math.floor(costs.reduce((sum, level) => sum + level.size, 0) * 100) / 100;
-  let remaining = polyShares, polyUsd = 0, feeUsd = 0, premium = 0;
+  let remaining = polyShares, polyUsd = 0, feeUsd = 0, grossPremium = 0, grossShares = 0;
   for (const level of costs) {
     const fill = Math.min(remaining, level.size);
     remaining -= fill;
     polyUsd += fill * level.q;
-    premium += fill * level.price;
+    grossShares += fill / level.fraction;
+    grossPremium += fill / level.fraction * level.price;
     feeUsd += fill * (level.q - level.price);
   }
   const duelStake = Math.floor(polyShares * row.qDuel * 100) / 100;
@@ -267,7 +274,7 @@ export function sizing(row, levels, s = {}) {
   const spent = polyUsd + duelStake;
   return {
     payout, polyShares, polyUsd, feeUsd, duelStake, spent,
-    averagePrice: polyShares ? premium / polyShares : null,
+    grossShares, grossPremium, averagePrice: grossShares ? grossPremium / grossShares : null,
     profitUsd: payout - spent, maxShares, maxBank, bankTooBig: bank > maxBank,
     belowMin: polyShares < (row.polyLeg.minSize ?? 0) ? row.polyLeg.minSize : null,
   };

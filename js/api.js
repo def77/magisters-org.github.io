@@ -3,10 +3,16 @@ const GAMMA = 'https://gamma-api.polymarket.com';
 const CLOB = 'https://clob.polymarket.com';
 const DUEL = 'https://api.duelapi.com';
 
-async function getJSON(url, init) {
-  const res = await fetch(url, init);
+export async function getJSON(url, init) {
+  const host = new URL(url).host;
+  const signal = AbortSignal.timeout(15_000);
+  let res;
+  try { res = await fetch(url, { ...init, signal }); }
+  catch { throw new Error(`${host}: ${signal.aborted ? 'тайм-аут запроса' : 'ошибка сети'}`); }
   let body = null;
-  try { body = await res.json(); } catch {}
+  try { body = await res.json(); } catch {
+    if (res.ok) throw new Error(`${host}: неверный JSON`);
+  }
   if (!res.ok) {
     const e = new Error(`${new URL(url).host} ${res.status}: ${body?.message || body?.error || res.statusText}`);
     e.status = res.status; e.body = body; e.retryAfter = +res.headers.get('retry-after') || null;
@@ -114,8 +120,13 @@ export class DuelApi {
     }
     for (const id of want) {
       if (got.has(id)) continue;
-      const e = await this.event(id);
-      got.set(id, Array.isArray(e) ? e[0] : e);
+      try {
+        const response = await this.event(id);
+        const event = Array.isArray(response) ? response.find(e => String(e?.id) === id) : response;
+        if (event && String(event.id) === id) got.set(id, event);
+      } catch (error) {
+        if (error.status !== 404 && error.status !== 410) throw error;
+      }
     }
     return [...got.values()];
   }
