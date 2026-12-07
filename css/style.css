@@ -270,3 +270,13 @@ select.j-res { padding: 3px 4px; font-size: 12px; }
 .calc-foot .go { margin: 0; }
 #themeBtn::before { content: '☾'; font-size: 17px; }
 :root[data-theme="dark"] #themeBtn::before { content: '☀'; }
+
+.source-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 20px 10px;
+}
+@media (max-width: 760px) {
+  .source-status { padding: 0 12px 8px; }
+}

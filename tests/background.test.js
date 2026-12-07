@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { alertRows, createScanner, readConfig } from '../scripts/scan-alerts.js';
+
+const at = Date.parse('2026-12-07T12:00:00Z');
+const start = new Date(at + 3600e3).toISOString();
+const fixture = { id: 'd', home_team: 'Bravo', away_team: 'Alpha', commence_time: start };
+const odds = { ...fixture, bookmakers: [{
+  key: 'duel', last_update: new Date(at).toISOString(), markets: [
+    { key: 'm_186', outcomes: [{ name: 'Bravo', price: 2 }, { name: 'Alpha', price: 1.5 }] },
+  ],
+}] };
+const event = { id: 'poly', slug: 'alpha-bravo', title: 'Alpha vs Bravo (BO3)', startTime: start, markets: [
+  { id: 'm', sportsMarketType: 'moneyline', outcomes: ['Alpha', 'Bravo'], clobTokenIds: ['yes', 'no'], feesEnabled: false },
+] };
+const category = {
+  status: 'OPEN', marketVariant: 'ESPORTS_CS2', slug: 'alpha-bravo', title: 'Alpha vs Bravo (BO3)', startsAt: start,
+  teams: [{ name: 'Alpha' }, { name: 'Bravo' }], markets: [
+    { id: 25, status: 'REGISTERED', marketType: 'SPORTS_MONEYLINE', tradingStatus: 'OPEN', decimalPrecision: 3, feeRateBps: 200,
+      outcomes: [{ indexSet: 1, name: 'Alpha', onChainId: '456' }, { indexSet: 2, name: 'Bravo', onChainId: '123' }] },
+  ],
+};
+const depth = () => ({ receivedAt: at, asks: [{ price: 0.4, size: 20 }] });
+function setup(options = {}) {
+  const calls = { schedules: 0, quotes: 0 };
+  const scanner = createScanner({
+    config: readConfig({ DUEL_MAX_MATCHES: '1' }),
+    duel: {
+      sports: async () => [{ title: 'Counter-Strike', key: 'cs', events: 1 }],
+      events: async () => { calls.schedules++; return [fixture]; },
+      oddsFor: async (_, ids) => { calls.quotes++; assert.deepEqual(ids, ['d']); return [odds]; },
+    },
+    predict: { categories: async () => [category], books: async () => new Map([['predict:25:1', depth()]]) },
+    getPolyEvents: async () => [event], getPolyBooks: async () => new Map([['yes', depth()]]),
+    now: () => at, log: () => {}, ...options,
+  });
+  return { scanner, calls };
+}
+
+test('standalone scanner matches both venues and requests one Duel fixture per cycle', async () => {
+  const { scanner, calls } = setup();
+  const rows = await scanner();
+  assert.deepEqual(rows.map(r => [r.poly.src, r.dSide]), [['poly', 'Bravo'], ['predict', 'Bravo']]);
+  assert.ok(rows.every(r => r.profitUsd > 0));
+  await scanner();
+  assert.deepEqual(calls, { schedules: 1, quotes: 2 });
+});
+
+test('one venue outage leaves the other venue available', async () => {
+  const { scanner } = setup({ getPolyBooks: async () => { throw new Error('unavailable'); } });
+  assert.deepEqual((await scanner()).map(r => r.poly.src), ['predict']);
+});
+
+test('background sends only current alerts and awaits persistent deduplication', async () => {
+  const { scanner } = setup();
+  const rows = await scanner(), alerted = new Map(), sent = [], saved = [];
+  let now = at;
+  const settings = {
+    maxAgeMin: 5, now: () => now, pause: async () => {},
+    send: async (_, buttons) => sent.push(buttons.inline_keyboard[0][0].text),
+    persist: async map => { await Promise.resolve(); saved.push([...map.keys()]); },
+  };
+  await alertRows([{ ...rows[0], bookAt: at - 90_000 }, rows[1]], alerted, settings);
+  await alertRows(rows.slice(1), alerted, settings);
+  assert.deepEqual(sent, ['Predict.fun ↗']);
+  assert.deepEqual(saved, [[rows[1].id]]);
+  now += 60_001;
+  await alertRows(rows, new Map(), settings);
+  assert.equal(sent.length, 1);
+});
+
+test('background defaults to two minutes and validates deployment configuration', () => {
+  assert.equal(readConfig({}).interval, 120_000);
+  assert.throws(() => readConfig({ SCAN_SECONDS: '0' }), /SCAN_SECONDS/);
+  assert.throws(() => readConfig({ SCAN_SPORTS: 'unknown' }), /SCAN_SPORTS/);
+});

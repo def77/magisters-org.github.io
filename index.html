@@ -32,13 +32,13 @@
   <aside class="side">
     <div class="side-head"><b>Настройки</b><button id="sideClose" class="icon" aria-label="Закрыть">✕</button></div>
     <section>
-      <h3>DuelAPI</h3>
-      <label>Ключ <input id="duelKey" type="password" autocomplete="off" placeholder="api.duelapi.com → Get API key"></label>
-      <p class="note">Ключ хранится только в этом браузере.</p>
+      <h3>Подключения</h3>
+      <label>API-ключ Duel <input id="duelKey" type="password" autocomplete="off" placeholder="api.duelapi.com → Get API key"></label>
+      <label>API-ключ Predict.fun (необязательно)<input id="predictKey" type="password" autocomplete="off"></label>
+      <p class="note">Ключи хранятся в этом браузере.</p>
     </section>
     <section>
       <h3>Дисциплины</h3>
-      <label>API-ключ Predict.fun (необязательно)<input id="predictKey" type="password" autocomplete="off"></label>
       <div id="sports" class="checks"></div>
     </section>
     <section>
@@ -88,10 +88,12 @@
     <button id="calcBtn" class="pill-btn">▦ Калькулятор</button>
     <span class="spacer"></span>
     <span id="credits" title="Кредиты DuelAPI"></span>
-    <div class="seg" id="sortBy"><button data-sort="profit" class="on">Профит</button><button data-sort="time">Время</button></div>
+    <div class="seg" id="sortBy"><button data-sort="profit" class="on">Прибыль $</button><button data-sort="percent">Доходность %</button><button data-sort="time">Время</button></div>
     <button id="hiddenBtn" class="pill-btn quiet" hidden title="Показать скрытые снова"></button>
     <input id="search" type="search" placeholder="Поиск: команда, турнир, рынок">
   </div>
+
+  <div id="sourceStatus" class="source-status" aria-label="Статус источников"></div>
 
   <div class="layout">
     <main>
@@ -124,7 +126,7 @@
 
         <section id="tab-arbs" class="panel">
           <table class="grid">
-            <thead><tr><th>Время</th><th>Профит</th><th>Событие</th><th>Тип ставки</th><th>Лимит</th><th>Открыть</th></tr></thead>
+            <thead><tr><th>Время</th><th>Прибыль</th><th>Событие</th><th>Обе ставки</th><th>Глубина и свежесть</th><th>Открыть</th></tr></thead>
             <tbody id="arbBody"></tbody>
           </table>
         </section>

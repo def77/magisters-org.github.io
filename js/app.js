@@ -1,48 +1,14 @@
+import { SPORTS } from './sports.js';
 import { PredictApi, PREDICT_VARIANTS, parsePredictCategory, predictResult } from './predict.js';
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
 import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, duelResultLabel, polyResultLabel, toCSV } from './journal.js';
 import { parsePolyEvent, parseDuelEvent, duelEventStub, mergePolyGames } from './markets.js';
-import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime } from './compare.js';
+import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime, partitionVenueClaims } from './compare.js';
 import { PolyStream } from './live.js';
 import { calcArb } from './calc.js';
 import { LineLog } from './movement.js';
 import { loadAlerted, shouldAlert, drainAlerts, arbMessage, valueMessage, linkButtons, sendTelegram, findChatId } from './telegram.js';
 
-// Polymarket series id  <->  Duel sport (found by title in /v4/sports)
-const SPORTS = [
-  { id: 'cs2', label: 'Counter-Strike 2', series: 10310, duel: /^counter-strike/i },
-  { id: 'dota2', label: 'Dota 2', series: 10309, duel: /^dota 2/i },
-  { id: 'lol', label: 'League of Legends', series: 10311, duel: /^league of legends$/i },
-  { id: 'val', label: 'Valorant', series: 10369, duel: /^valorant/i },
-  { id: 'ow', label: 'Overwatch', series: 10430, duel: /^overwatch/i },
-  { id: 'cod', label: 'Call of Duty', series: 10427, duel: /^call of duty/i },
-  { id: 'r6', label: 'Rainbow Six', series: 10432, duel: /rainbow six/i },
-  { id: 'rl', label: 'Rocket League', series: 10433, duel: /^rocket league/i },
-  { id: 'hok', label: 'Honor of Kings', series: 10434, duel: /^honor of kings/i },
-  { id: 'mlbb', label: 'Mobile Legends', series: 10426, duel: /^mobile legends/i },
-  { id: 'wr', label: 'LoL: Wild Rift', series: 10429, duel: /wild rift/i },
-  { id: 'sc2', label: 'StarCraft II', series: 10435, duel: /^starcraft/i },
-  // classic sports: profile = how both sites settle the markets (see markets.js)
-  { id: 'epl', label: 'Футбол: АПЛ', series: 10188, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'laliga', label: 'Футбол: Ла Лига', series: 10193, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'seriea', label: 'Футбол: Серия А', series: 10203, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'bund', label: 'Футбол: Бундеслига', series: 10194, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'ligue1', label: 'Футбол: Лига 1', series: 10195, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'ucl', label: 'Футбол: Лига чемпионов', series: 10204, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'uel', label: 'Футбол: Лига Европы', series: 10209, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'ere', label: 'Футбол: Эредивизи', series: 10286, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'por', label: 'Футбол: Португалия', series: 10330, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'tur', label: 'Футбол: Турция', series: 10292, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'mls', label: 'Футбол: MLS', series: 10189, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'bra', label: 'Футбол: Бразилия', series: 10359, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'arg', label: 'Футбол: Аргентина', series: 10312, duel: /^soccer$/i, profile: 'soccer' },
-  { id: 'nba', label: 'Баскетбол: NBA', series: 10345, duel: /^basketball$/i, profile: 'basketball' },
-  { id: 'euroleague', label: 'Баскетбол: Евролига', series: 10371, duel: /^basketball$/i, profile: 'basketball' },
-  { id: 'nhl', label: 'Хоккей: NHL', series: 10346, duel: /^ice hockey$/i, profile: 'hockey' },
-  { id: 'atp', label: 'Теннис: ATP', series: 10365, duel: /^tennis$/i, profile: 'tennis', risk: 'Теннис: если игрок снимется, Polymarket засчитает победу сопернику, а Duel может вернуть ставку — вилка станет односторонней' },
-  { id: 'wta', label: 'Теннис: WTA', series: 10366, duel: /^tennis$/i, profile: 'tennis', risk: 'Теннис: если игрок снимется, Polymarket засчитает победу сопернику, а Duel может вернуть ставку — вилка станет односторонней' },
-];
-SPORTS.forEach(sp => { sp.profile ||= 'esports'; });
 const DEFAULTS = {
   duelKey: '', predictKey: '', sports: SPORTS.filter(s => s.profile === 'esports' || ['epl', 'ucl', 'nba', 'nhl', 'atp'].includes(s.id)).map(s => s.id), bankroll: 100, minProfit: 0, maxProfit: 8, maxAgeMin: 10,
   extraPolyPct: 0, horizonH: 24, maxDuelEvents: 15,
@@ -62,7 +28,7 @@ let S = { ...DEFAULTS, ...load() };
 const state = {
   tracked: new Map(), // poly id -> { sp, dSport, poly, duel, perm, score, dtMin, duelAt, rows, best }
   doubt: [], alone: [], restBooks: new Map(), eventOrder: new Map(),
-  live: false, busy: false, discoverAt: 0, tick: null,
+  live: false, busy: false, discoverAt: 0, tick: null, sources: {}, scanResult: null,
   journal: loadJournal(), journalDirty: false, settling: false,
   spent: 0, liveSince: 0, liveBase: 0, creditsLeft: null, calcId: null, calcEdited: false, seen: new Map(),
 };
@@ -127,20 +93,26 @@ function setStatus(t, cls = '') { const el = $('#status'); el.textContent = t; e
 async function discover() {
   const active = SPORTS.filter(sp => S.sports.includes(sp.id));
   const duelSports = await api.sports();
+  state.sources.duel = { status: 'ok', at: Date.now() };
   const horizon = Date.now() + S.horizonH * 3600e3;
   const found = new Map(), doubt = [], alone = [];
   let predictCategories = [];
   if (predictApi) {
-    try { predictCategories = await predictApi.categories(active.map(s => PREDICT_VARIANTS[s.id]).filter(Boolean)); }
-    catch (e) { log(e.message, 'warn'); }
+    const variants = active.map(s => PREDICT_VARIANTS[s.id]).filter(Boolean);
+    try {
+      predictCategories = await predictApi.categories(variants);
+      state.sources.predict = { status: variants.length ? 'ok' : 'idle', at: Date.now() };
+    } catch (e) { state.sources.predict = { status: 'error' }; log(e.message, 'warn'); }
   }
+  let polyAvailable = 0, polyErrors = 0;
   const duelLists = new Map(); // one Duel events list per Duel sport (several football leagues share it)
   for (const sp of active) {
     const dSport = duelSports.find(x => sp.duel.test(x.title || ''));
     let poly = [];
     try {
       poly = mergePolyGames((await polyEvents(sp.series)).map(e => parsePolyEvent(e, sp)).filter(g => !g.skip && g.markets.size && g.start <= horizon));
-    } catch (e) { log(`Polymarket ${sp.label}: ${e.message}`, 'error'); }
+      polyAvailable++;
+    } catch (e) { polyErrors++; log(`Polymarket ${sp.label}: ${e.message}`, 'error'); }
     const predict = [...new Map(predictCategories.map(c => parsePredictCategory(c, sp))
       .filter(g => g && g.start <= horizon).map(g => [g.id, g])).values()];
     if (!poly.length && !predict.length) continue;
@@ -157,24 +129,12 @@ async function discover() {
       log(`${venue(events[0])} ${sp.label}: событий ${events.length}, Duel ${stubs.length}, пар ${pairs.length}`);
     }
   }
-  // Several Polymarket series may share one Duel sport (e.g. domestic cups and leagues).
-  const claims = new Map();
-  for (const p of found.values()) {
-    const key = JSON.stringify([p.poly.src, p.dSport, p.duel.id]);
-    const group = claims.get(key) || [];
-    group.push(p);
-    claims.set(key, group);
-  }
-  for (const group of claims.values()) {
-    if (group.length < 2) continue;
-    for (const p of group) {
-      found.delete(p.poly.id);
-      doubt.push({ ...p, why: 'на один матч Duel претендуют события из нескольких серий площадки' });
-    }
-  }
+  state.sources.poly = { status: polyErrors ? (polyAvailable ? 'partial' : 'error') : polyAvailable ? 'ok' : 'idle', at: Date.now() };
+  const { accepted, conflicts } = partitionVenueClaims(found.values());
+  for (const p of conflicts) doubt.push({ ...p, why: 'на один матч Duel претендуют события из нескольких серий площадки' });
   // keep the nearest pairs within the limit; retain history for known events
   // esports first (the main focus), then by start time
-  const chosen = [...found.values()].sort((a, b) => (a.sp.profile !== 'esports') - (b.sp.profile !== 'esports') || a.poly.start - b.poly.start);
+  const chosen = accepted.sort((a, b) => (a.sp.profile !== 'esports') - (b.sp.profile !== 'esports') || a.poly.start - b.poly.start);
   const ids = [...new Set(chosen.map(p => JSON.stringify([p.dSport, p.duel.id])))];
   const allowed = new Set(ids.slice(0, Math.max(1, S.maxDuelEvents | 0)));
   const keep = chosen.filter(p => allowed.has(JSON.stringify([p.dSport, p.duel.id])));
@@ -210,6 +170,7 @@ async function refreshDuel(all = false) {
       const raw = byId.get(t.duelStubId);
       const d = raw && parseDuelEvent(raw, Date.now(), t.sp.profile);
       t.duelAt = Date.now(); state.duelTickAt = t.duelAt;
+      if (raw) state.sources.duel = { status: 'ok', at: t.duelAt };
       if (!d || d.skip) { t.duel = null; t.duelSkip = d?.skip || 'нет коэффициентов'; continue; }
       const freshPair = matchGames([t.poly], [d]).pairs[0];
       if (!freshPair) { t.duel = null; t.duelSkip = 'изменились данные матча Duel'; continue; }
@@ -281,9 +242,17 @@ async function refreshBooks(verifyPredict = false) {
   const tracked = [...state.tracked.values()].filter(t => t.poly.src === 'predict' && t.tokens?.length);
   const results = await Promise.allSettled([polyBooks(tokens), refreshPredictBooks(tracked, verifyPredict)]);
   const books = new Map();
-  for (const result of results) {
-    if (result.status === 'fulfilled') for (const [token, book] of result.value) books.set(token, book);
-    else log(result.reason.message, 'warn');
+  for (const [i, result] of results.entries()) {
+    const source = i === 0 ? 'poly' : 'predict';
+    if (result.status === 'fulfilled') {
+      for (const [token, book] of result.value) books.set(token, book);
+      if (result.value.size && (state.sources[source]?.status !== 'partial' || source === 'predict')) {
+        state.sources[source] = { status: 'ok', at: Date.now() };
+      }
+    } else {
+      state.sources[source] = { status: 'error' };
+      log(result.reason.message, 'warn');
+    }
   }
   state.restBooks = books;
   state.restRefreshAt = Date.now();
@@ -317,7 +286,8 @@ async function refreshPredictBooks(tracked, verify) {
 /** One full pass: find games, load Duel odds, load order books. */
 async function fullScan() {
   if (state.busy || !needKey()) return;
-  state.busy = true; $('#scanBtn').disabled = true; setStatus('Сканирую…', 'busy');
+  state.busy = true; state.scanResult = null; $('#scanBtn').disabled = true; setStatus('Сканирую…', 'busy');
+  render();
   try {
     await discover();
     await refreshDuel(true);
@@ -325,10 +295,13 @@ async function fullScan() {
     state.spent = api.spent;
     state.tracked.forEach(recompute);
     const arbs = allRows().filter(isArb).length;
+    state.scanResult = 'done';
     log(`Готово: пар ${state.tracked.size}, вилок ${arbs}. Потрачено за сессию ~${state.spent} кр.`, arbs ? 'ok' : '');
     setStatus(`${state.live ? 'Реал-тайм' : 'Обновлено'} ${new Date().toLocaleTimeString()} · вилок ${arbs}`, 'ok');
     updateCredits();
   } catch (e) {
+    state.scanResult = 'error';
+    state.sources.duel = { status: 'error' };
     log(e.message, 'error'); setStatus('Ошибка — см. «Лог»', 'error');
     if (e.status === 402 || e.status === 401 || e.status === 403) stopLive();
   } finally {
@@ -353,6 +326,7 @@ async function liveTick() {
       if (Date.now() - (state.accountAt || 0) > 60e3) { state.accountAt = Date.now(); updateCredits(); } // /account is free
     }
   } catch (e) {
+    state.sources.duel = { status: 'error' };
     log(e.message, 'error');
     if (e.status === 402 || e.status === 401 || e.status === 403) stopLive();
   } finally { state.busy = false; state.tracked.forEach(recompute); render(); }
@@ -431,6 +405,23 @@ function renderCredits() {
 const emptyRow = (cols, text) => `<tr><td colspan="${cols}" class="empty">${text}</td></tr>`;
 const rowCls = (id, now, extra = '') => `pick ${extra} ${now - state.seen.get(id) < 15000 ? 'fresh' : ''} ${state.selId === id ? 'sel' : ''}`;
 
+function renderSourceStatus() {
+  const sources = [
+    ['duel', 'Duel', !!S.duelKey],
+    ['poly', 'Polymarket', true],
+    ['predict', 'Predict.fun', !!S.predictKey],
+  ];
+  $('#sourceStatus').innerHTML = sources.map(([id, name, enabled]) => {
+    const info = state.sources[id];
+    let status = '', caption = 'ожидает скана';
+    if (!enabled) caption = id === 'duel' ? 'нужен ключ' : 'выключен';
+    else if (info?.status === 'error') { status = 'warn'; caption = 'ошибка запроса'; }
+    else if (info?.status === 'partial') { status = 'warn'; caption = 'часть данных недоступна'; }
+    else if (info?.status === 'ok') { status = 'ok'; caption = ago(info.at) + ' назад'; }
+    return '<span class="pill ' + status + '">' + name + ' · ' + caption + '</span>';
+  }).join('');
+}
+
 function render() {
   const rows = allRows();
   const now = Date.now();
@@ -438,7 +429,9 @@ function render() {
   for (const r of arbsAll) if (!state.seen.has(r.id)) state.seen.set(r.id, now);
   const valuesAll = allValues().filter(v => v.value);
   for (const v of valuesAll) if (!state.seen.has(v.id)) state.seen.set(v.id, now);
-  const arbs = arbsAll.filter(r => !state.hidden.has(r.id) && matchQ(r)).sort(state.sort === 'time' ? byTime : (a, b) => b.profitPct - a.profitPct);
+  const sortArbs = { time: byTime, percent: (a, b) => b.profitPct - a.profitPct, profit: (a, b) => b.profitUsd - a.profitUsd };
+  const arbs = arbsAll.filter(r => !state.hidden.has(r.id) && matchQ(r)).sort(sortArbs[state.sort]);
+  renderSourceStatus();
   const values = valuesAll.filter(v => !state.hidden.has(v.id) && matchQ(v)).sort(state.sort === 'time' ? byTime : (a, b) => b.ev - a.ev);
   const nHidden = [...arbsAll, ...valuesAll].filter(r => state.hidden.has(r.id)).length;
   $('#hiddenBtn').hidden = !nHidden; $('#hiddenBtn').textContent = `Скрыто: ${nHidden} · показать`;
@@ -447,11 +440,15 @@ function render() {
   if (state.live && !state.busy) setStatus(`Вилок ${arbs.length} · валуек ${values.length}${state.duelTickAt ? ` · Duel ${new Date(state.duelTickAt).toLocaleTimeString('ru-RU')}` : ''}`, 'ok');
   $('#nAll').textContent = rows.length;
   $('#nGames').textContent = state.tracked.size;
-  const nothing = 'Нажмите «Обновить» или включите реал-тайм.';
+  const nothing = !S.duelKey ? 'Добавьте API-ключ Duel в «Панели», затем запустите скан.'
+    : state.busy && !state.scanResult ? 'Обновляю события, коэффициенты и стаканы…'
+      : state.scanResult === 'error' ? 'Скан не завершён. Подробности во вкладке «Лог».'
+        : state.scanResult === 'done' ? 'Скан завершён. Подходящих вилок нет.'
+          : 'Нажмите «Обновить» или включите реал-тайм.';
 
   $('#arbBody').innerHTML = arbs.length ? arbs.map(r => `<tr class="${rowCls(r.id, now)}" data-pick="${esc(r.id)}">
       <td>${timeCell(r.id)}</td>
-      <td><span class="profit ${r.suspicious ? 'sus' : ''}">+${r.profitPct.toFixed(2)}%</span><div class="sub">${signedUsd(r.profitUsd)} с ${usd(r.spent)}</div>${r.suspicious ? '<span class="tag warn">проверь руками</span>' : ''}</td>
+      <td><span class="profit ${r.suspicious ? 'sus' : ''}">${signedUsd(r.profitUsd)} · +${r.profitPct.toFixed(2)}%</span><div class="sub">${usd(r.spent)} из ${usd(S.bankroll)} банка</div>${r.suspicious ? '<span class="tag warn">проверь руками</span>' : ''}</td>
       <td>${gameCell(r)}</td>
       <td><div class="sub">${esc(r.label)}</div>
         <div class="legline"><span class="chip poly">${venue(r.poly)}</span><span class="side-name">${esc(r.pSide)}</span><span class="odd">${r.averagePrice.toFixed(3)} ср.</span>
@@ -459,7 +456,7 @@ function render() {
         <div class="legline"><span class="chip duel">Duel</span><span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span>
           <span class="sub">ставка ${copy(r.duelStake.toFixed(2), usd(r.duelStake))} · кэф ${quoteAge(r)}${isHot(r.t) && state.live ? ` · обновляю раз в ${S.duelHotSec} с` : ''}</span></div>${moveNote(r.move)}</td>
       <td>${r.maxBank != null ? `<b>${usd(r.maxBank)}</b><div class="sub">${r.maxShares.toFixed(0)} акций</div>${r.bankTooBig ? '<span class="tag warn">банк больше стакана</span>' : ''}` : '—'}
-        <div class="sub">${bookOf(r.polyLeg.token)?.live ? 'стакан онлайн' : 'стакан на момент скана'}</div></td>
+        <div class="sub">${bookOf(r.polyLeg.token, now) ? 'стакан ' + ago(bookOf(r.polyLeg.token, now).receivedAt) + ' назад' : 'стакан устарел'}</div></td>
       <td>${acts(r, `<button class="calc-open" data-id="${esc(r.id)}" title="Калькулятор">▦</button><button class="j-arb" data-id="${esc(r.id)}" title="В журнал (суммы для банка из настроек)">＋</button>${hideBtn(r.id)}`)}</td>
     </tr>`).join('') : emptyRow(6, rows.length ? (nHidden && arbsAll.length ? 'Все вилки скрыты.' : state.q ? 'Ничего не найдено.' : 'Вилок нет. Ближайшие к вилке — во вкладке «Сравнения».') : nothing);
 

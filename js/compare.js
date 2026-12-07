@@ -279,3 +279,18 @@ export function sizing(row, levels, s = {}) {
     belowMin: polyShares < (row.polyLeg.minSize ?? 0) ? row.polyLeg.minSize : null,
   };
 }
+
+/** One event per venue may claim a Duel fixture, even across different series. */
+export function partitionVenueClaims(pairs) {
+  const groups = new Map(), accepted = [], conflicts = [];
+  for (const pair of pairs) {
+    const key = JSON.stringify([pair.poly.src, pair.dSport, pair.duel.id]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(pair);
+  }
+  for (const list of groups.values()) {
+    if (list.length === 1) accepted.push(list[0]);
+    else conflicts.push(...list);
+  }
+  return { accepted, conflicts };
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Duel arbitrage Telegram scanner
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/duel-scanner
+ExecStart=/usr/bin/node --env-file=%h/.config/duel-scanner/alerts.env scripts/scan-alerts.js
+Restart=on-failure
+RestartSec=120
+UMask=0077
+
+[Install]
+WantedBy=default.target

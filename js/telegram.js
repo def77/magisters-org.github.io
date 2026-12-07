@@ -70,7 +70,7 @@ export async function drainAlerts(pending, alerted, { lookup, send, pause, persi
       if (!current || !shouldAlert(alerted, id, current.pct, now(), request.options)) continue;
       await send(current);
       markAlerted(alerted, id, current.pct, now());
-      persist(alerted, now());
+      await persist(alerted, now());
       await pause();
     } finally { pending.delete(id); }
   }
