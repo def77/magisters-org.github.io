@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchGames, comparePair, isStale, polyCost } from '../js/compare.js';
+import { matchGames, comparePair, valueBets, isStale, polyCost } from '../js/compare.js';
 import { parseDuelEvent, parsePolyEvent, mergePolyGames } from '../js/markets.js';
 import { teamScore } from '../js/names.js';
 import { calcArb } from '../js/calc.js';
@@ -105,4 +105,78 @@ test('unrelated Polymarket pages with the same teams and kickoff stay separate',
   const extra = { ...a, id: 'p3', slug: 'first-event-more-markets' };
   assert.deepEqual(mergePolyGames([extra, b, a]).map(g => g.id), ['p1', 'p2']);
   assert.equal(mergePolyGames([{ ...a, profile: 'esports' }, { ...extra, profile: 'esports' }]).length, 2);
+});
+
+const polyWinner = (id, tokens, fields = {}) => ({
+  id, sportsMarketType: 'moneyline', outcomes: ['Alpha', 'Bravo'], clobTokenIds: tokens, feesEnabled: false, ...fields,
+});
+const polyMatch = (title, markets) => parsePolyEvent({ id: 'p', title, startTime: start.toISOString(), markets }, 'cs2', now);
+const duelMatch = markets => parseDuelEvent({
+  id: 'd', commence_time: start.toISOString(), home_team: 'Alpha', away_team: 'Bravo',
+  bookmakers: [{ key: 'duel', markets }],
+}, now);
+const duelWinner = (key = 'm_186', price = 2) => ({
+  key, outcomes: [{ name: 'Alpha', price }, { name: 'Bravo', price }],
+});
+
+test('different Polymarket contracts sharing a key are excluded in both input orders', () => {
+  const a = polyWinner('m1', ['a', 'b']), b = polyWinner('m2', ['c', 'd']);
+  for (const markets of [[a, b], [b, a], [a, b, a]]) {
+    assert.equal(polyMatch('Alpha vs Bravo', markets).markets.has(key), false);
+  }
+  assert.equal(polyMatch('Alpha vs Bravo', [a, a]).markets.has(key), true);
+});
+
+test('Duel rejects duplicate incompatible quotes and unsupported market specifiers', () => {
+  assert.ok(duelMatch([duelWinner(), duelWinner('m_186', 3)]).skip);
+  assert.ok(duelMatch([duelWinner('m_186_period=1')]).skip);
+  assert.ok(duelMatch([duelWinner('m_330_mapnr=1|mapnr=2')]).skip);
+  assert.ok(duelMatch([duelWinner('m_330_mapnr=0')]).skip);
+  assert.ok(duelMatch([duelWinner(), duelWinner()]).markets.has(key));
+});
+
+test('optional maps do not produce signals and scheduled maps still do', () => {
+  const winner = polyWinner('match', ['c', 'd']);
+  const map = n => polyWinner('map' + n, ['a', 'b'], {
+    sportsMarketType: 'child_moneyline', groupItemTitle: 'Map ' + n + ' Winner',
+  });
+  const bidsAndAsks = new Map([
+    ['a', { asks: [{ price: 0.4, size: 100 }], bids: [{ price: 0.38, size: 100 }] }],
+  ]);
+  const check = (title, n, eligible) => {
+    const poly = polyMatch(title, [winner, map(n)]);
+    const duel = duelMatch([duelWinner('m_330_mapnr=' + n, 4)]);
+    const p = { poly, duel, perm: [0, 1] };
+    const [arb] = comparePair(p, bidsAndAsks, {}, now);
+    const value = valueBets(p, bidsAndAsks, {}, now).find(row => row.i === 0);
+    assert.equal(arb.arb, eligible);
+    assert.equal(value.value, eligible);
+    if (!eligible) assert.match(arb.problems.join(), /карт/);
+  };
+  check('Alpha vs Bravo (BO3)', 2, true);
+  check('Alpha vs Bravo (BO3)', 3, false);
+  check('Alpha vs Bravo', 2, false);
+  check('Alpha vs Bravo (BO5)', 3, true);
+});
+
+test('Polymarket never uses an over/under whose outcome label disagrees with the line', () => {
+  const match = polyWinner('match', ['c', 'd']);
+  const total = polyWinner('total', ['a', 'b'], {
+    question: 'Games Total: O/U 2.5', sportsMarketType: 'totals', line: 2.5,
+    outcomes: ['Over 3.5', 'Under 3.5'],
+  });
+  const totalKey = 'total|match|maps|2.5';
+  assert.equal(polyMatch('Alpha vs Bravo (BO3)', [match, total]).markets.has(totalKey), false);
+  assert.equal(polyMatch('Alpha vs Bravo (BO3)', [match, { ...total, outcomes: ['Under 2.5', 'Over 2.5'] }]).markets.get(totalKey).outs[0].token, 'b');
+});
+
+test('a Polymarket market conflict stays excluded when soccer companion pages are merged', () => {
+  const match = polyWinner('a', ['yes', 'no'], { outcomes: ['Yes', 'No'], groupItemTitle: 'Alpha' });
+  const page = (id, suffix, markets) => parsePolyEvent({
+    id, slug: 'alpha-bravo' + suffix, title: 'Alpha vs Bravo', startTime: start.toISOString(), markets,
+  }, { id: 'epl', profile: 'soccer' }, now);
+  const related = page('sub', '-more-markets', [match]);
+  const duplicate = page('main', '', [match, { ...match, id: 'b', clobTokenIds: ['yes2', 'no2'] }]);
+  assert.equal(mergePolyGames([related, duplicate])[0].markets.size, 0);
+  assert.equal(mergePolyGames([duplicate, related])[0].markets.size, 0);
 });

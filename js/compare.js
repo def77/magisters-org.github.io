@@ -90,6 +90,15 @@ function askOf(leg, books) {
   return leg.gammaAsk > 0 && leg.gammaAsk < 1 ? { price: leg.gammaAsk, levels: null, fromBook: false } : null;
 }
 
+function mapSettlementRisk(game, market) {
+  if (game.profile !== 'esports' || !market.scope.startsWith('map')) return null;
+  const map = +market.scope.slice(3);
+  const knownFormat = Number.isSafeInteger(game.bestOf) && game.bestOf > 0 && game.bestOf % 2 === 1;
+  if (!knownFormat && map > 1) return 'формат серии не подтверждён: карта может не сыграть';
+  if (knownFormat && map > (game.bestOf + 1) / 2) return 'карта может не сыграть: проверьте правила расчёта';
+  return null;
+}
+
 const sideLabel = (m, teams, i) => {
   if (m.kind === 'x') { const name = [teams[0], 'Ничья', teams[1]][m.line]; return i === 0 ? name : `не ${m.line === 1 ? 'ничья' : name}`; }
   if (m.kind === 'win') return teams[i];
@@ -109,6 +118,7 @@ export function comparePair(pair, books, s = {}, now = Date.now()) {
   for (const pm of poly.markets.values()) {
     const dm = duelMarkets.get(pm.key);
     if (!dm) continue;
+    const risk = mapSettlementRisk(poly, pm);
     for (const i of [0, 1]) {
       const pLeg = pm.outs[i], dLeg = dm.outs[1 - i];
       if (!pLeg || !dLeg || !Number.isFinite(dLeg.price) || dLeg.price <= 1) continue;
@@ -129,6 +139,7 @@ export function comparePair(pair, books, s = {}, now = Date.now()) {
       if (stale) row.problems.push('нет свежей отметки времени коэффициента Duel');
       if (pLeg.feeUnknown) row.problems.push('неизвестна комиссия Polymarket');
       if (s.settlementRisk) row.problems.push(s.settlementRisk);
+      if (risk) row.problems.push(risk);
       if (!ask.fromBook) row.problems.push('нет стакана Polymarket, цена из Gamma');
       if (row.sum < 1 && !row.problems.length) {
         Object.assign(row, sizing(row, ask.levels, s));
@@ -197,6 +208,7 @@ export function valueBets(pair, books, s = {}, now = Date.now()) {
     const dm = duelMarkets.get(pm.key);
     if (!dm) continue;
     const fair = fairFromBooks(pm, books);
+    const risk = mapSettlementRisk(poly, pm);
     for (const i of [0, 1]) {
       const dLeg = dm.outs[i];
       if (!dLeg || !Number.isFinite(dLeg.price) || dLeg.price <= 1) continue;
@@ -204,6 +216,7 @@ export function valueBets(pair, books, s = {}, now = Date.now()) {
         id: `v|${poly.id}|${pm.key}|${i}`, poly, duel, market: pm, label: marketLabel(pm),
         i, side: sideLabel(pm, poly.teams, i), duelLeg: { ...dLeg }, fair, problems: [],
       };
+      if (risk) row.problems.push(risk);
       if (!fair) { row.problems.push('нет двустороннего стакана Polymarket'); out.push(row); continue; }
       row.p = fair.p[i];
       row.fairOdds = 1 / row.p;

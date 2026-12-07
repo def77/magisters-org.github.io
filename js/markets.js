@@ -21,6 +21,21 @@ export const marketKey = (kind, scope, unit, line) => `${kind}|${scope}|${unit}|
 const isHalf = x => Number.isFinite(x) && Math.abs(Math.abs(x % 1) - 0.5) < 1e-9;
 const parseArr = v => { if (Array.isArray(v)) return v; try { return JSON.parse(v || '[]'); } catch { return []; } };
 const num = v => (v === undefined || v === null || v === '' || isNaN(+v) ? null : +v);
+// A collision stays excluded when a later row repeats one of the conflicting markets.
+function addUniqueMarket(markets, conflicts, market, sameMarket) {
+  const { key } = market;
+  if (conflicts.has(key)) return;
+  const previous = markets.get(key);
+  if (!previous) markets.set(key, market);
+  else if (!sameMarket(previous, market)) {
+    markets.delete(key);
+    conflicts.add(key);
+  }
+}
+const samePolyMarket = (a, b) => a.outs.every((o, i) => o.token === b.outs[i].token
+  && o.feeUnknown === b.outs[i].feeUnknown && JSON.stringify(o.fee) === JSON.stringify(b.outs[i].fee));
+const sameDuelMarket = (a, b) => a.duelKey === b.duelKey && JSON.stringify(a.outs) === JSON.stringify(b.outs);
+
 const WIN_UNIT = { esports: 'maps' };
 const winUnit = profile => WIN_UNIT[profile] || '-';
 
@@ -115,10 +130,10 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
   if (!start) return { skip: 'нет времени начала' };
   if (start.getTime() <= now) return { skip: 'матч уже начался' };
 
-  const markets = new Map();
+  const markets = new Map(), marketConflicts = new Set();
   const add = (spec, line, sides, m) => {
     const key = marketKey(spec.kind, spec.scope, spec.unit || winUnit(profile), line);
-    markets.set(key, { key, unit: winUnit(profile), ...spec, line, outs: sides, question: m.groupItemTitle || m.question });
+    addUniqueMarket(markets, marketConflicts, { key, unit: winUnit(profile), ...spec, line, outs: sides, question: m.groupItemTitle || m.question }, samePolyMarket);
   };
   for (const m of open) {
     const outs = parseArr(m.outcomes).map(s => String(s).trim());
@@ -141,9 +156,13 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
     if (!spec) continue;
     let line = 0, sides;
     if (spec.kind === 'total') {
-      line = Math.abs(num(m.line));
-      const over = outs.findIndex(o => /^over\b/i.test(o)), under = outs.findIndex(o => /^under\b/i.test(o));
-      if (!isHalf(line) || over < 0 || under < 0) continue;
+      line = num(m.line);
+      if (!isHalf(line) || line < 0) continue;
+      const labels = outs.map(o => /^(over|under)(?:\s+(\d+(?:\.\d+)?))?$/i.exec(o));
+      if (labels.some(label => !label || (label[2] != null && +label[2] !== line))) continue;
+      const over = labels.findIndex(label => label[1].toLowerCase() === 'over');
+      const under = labels.findIndex(label => label[1].toLowerCase() === 'under');
+      if (over < 0 || under < 0) continue;
       sides = [polyLeg(m, tokens, over, `Больше ${line}`), polyLeg(m, tokens, under, `Меньше ${line}`)];
     } else {
       const idx = outs.map(o => teamIndex(teams, o));
@@ -164,11 +183,13 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
   }
   const full = String(ev.title || '').replace(/^[^:]{2,60}:\s*/, '');
   const cut = full.indexOf(' - ');
+  const matchTitle = cut > 0 ? full.slice(0, cut) : full;
+  const bestOf = profile === 'esports' ? /\(BO([1-9]\d*)\)\s*$/i.exec(matchTitle)?.[1] : null;
   return {
     src: 'poly', sport: sportId, profile, id: String(ev.id), slug: ev.slug,
-    title: (cut > 0 ? full.slice(0, cut) : full).replace(/\s*\(BO\d\)\s*$/i, ''),
+    title: matchTitle.replace(/\s*\(BO\d+\)\s*$/i, ''),
     tournament: cut > 0 ? full.slice(cut + 3) : '',
-    url: `https://polymarket.com/event/${ev.slug}`, start, teams, markets,
+    url: `https://polymarket.com/event/${ev.slug}`, start, teams, markets, marketConflicts, bestOf: bestOf ? +bestOf : null,
   };
 }
 
@@ -184,8 +205,12 @@ export function mergePolyGames(games) {
       : null;
     const k = JSON.stringify([g.sport, g.teams, +g.start, mainSlug || g.id]);
     const cur = by.get(k);
-    if (!cur) { by.set(k, { ...g, markets: new Map(g.markets) }); continue; }
-    for (const [key, m] of g.markets) if (!cur.markets.has(key)) cur.markets.set(key, m);
+    if (!cur) { by.set(k, { ...g, markets: new Map(g.markets), marketConflicts: new Set(g.marketConflicts) }); continue; }
+    for (const key of g.marketConflicts || []) {
+      cur.marketConflicts.add(key);
+      cur.markets.delete(key);
+    }
+    for (const market of g.markets.values()) addUniqueMarket(cur.markets, cur.marketConflicts, market, samePolyMarket);
     if ((g.slug || '').length < (cur.slug || '').length) Object.assign(cur, { id: g.id, slug: g.slug, url: g.url, title: g.title, tournament: g.tournament || cur.tournament });
   }
   return [...by.values()];
@@ -231,8 +256,22 @@ export function parseDuelKey(key) {
   const g = String(key).match(/^m_(\d+)(?:_(.*))?$/);
   if (!g) return null;
   const params = {};
-  for (const kv of (g[2] || '').split('|')) { const [k, v] = kv.split('='); if (k) params[k] = v; }
+  if (g[2]) for (const kv of g[2].split('|')) {
+    const pair = /^([a-z]+)=([+-]?\d+(?:\.\d+)?)$/.exec(kv);
+    if (!pair || Object.hasOwn(params, pair[1])) return null;
+    params[pair[1]] = pair[2];
+  }
   return { id: +g[1], params };
+}
+
+function supportsDuelSpecifiers(spec, params) {
+  const expected = [];
+  if (spec.scope.startsWith('map')) expected.push('mapnr');
+  if (spec.scope.startsWith('set')) expected.push('setnr');
+  if (spec.kind === 'hcp') expected.push('hcp');
+  if (spec.kind === 'total') expected.push('total');
+  if (Object.keys(params).length !== expected.length || !expected.every(key => Object.hasOwn(params, key))) return false;
+  return ['mapnr', 'setnr'].every(key => params[key] == null || /^[1-9]\d*$/.test(params[key]));
 }
 
 /** "FORZE Reload (-1.5)" -> { name: "FORZE Reload", line: -1.5 } */
@@ -248,15 +287,21 @@ export const isVirtual = ev => VIRTUAL_TOURNAMENT.test(ev.tournament || '') || V
 
 /** Football 1x2 + double chance -> three "x" markets in Duel team order. */
 function soccerResult(book, teams, extra) {
-  const m1 = book.markets.find(m => m.key === 'm_1'), m10 = book.markets.find(m => m.key === 'm_10');
-  if (!m1 || !m10) return [];
+  const singles = book.markets.filter(m => m.key === 'm_1');
+  const doubles = book.markets.filter(m => m.key === 'm_10');
+  if (singles.length !== 1 || doubles.length !== 1) return [];
+  const [m1] = singles, [m10] = doubles;
   const who = name => (/^draw$/i.test(String(name).trim()) ? 1 : [0, 2][teams.indexOf(String(name).trim())]);
   const single = new Map(), dbl = new Map();
-  for (const o of m1.outcomes || []) { const x = who(o.name); if (x != null && validOdds(o.price)) single.set(x, o); }
+  const addSide = (sides, index, outcome) => sides.set(index, sides.has(index) ? null : outcome);
+  for (const o of m1.outcomes || []) {
+    const x = who(o.name);
+    if (x != null && validOdds(o.price)) addSide(single, x, o);
+  }
   for (const o of m10.outcomes || []) {
     const parts = String(o.name).split(/\s+or\s+/i).map(who);
     if (parts.length !== 2 || parts.includes(undefined) || parts[0] === parts[1] || !validOdds(o.price)) continue;
-    dbl.set(3 - parts[0] - parts[1], o); // the result NOT covered: 0+1+2 = 3
+    addSide(dbl, 3 - parts[0] - parts[1], o); // the result NOT covered: 0+1+2 = 3
   }
   const out = [];
   for (const x of [0, 1, 2]) {
@@ -279,13 +324,13 @@ export function parseDuelEvent(ev, now = Date.now(), profile = 'esports') {
   if (isVirtual(ev)) return { skip: 'виртуальный матч' };
   const teams = [String(ev.home_team || '').trim(), String(ev.away_team || '').trim()];
   const book = (ev.bookmakers || []).find(b => b.key === 'duel');
-  const markets = new Map();
+  const markets = new Map(), marketConflicts = new Set();
   const extra = (o, m) => ({ open: num(o.open_price), move: num(o.move), updated: o.last_update ?? m.last_update ?? book.last_update ?? null });
   const types = DUEL_TYPES[profile] || {};
   for (const m of book?.markets || []) {
     const k = parseDuelKey(m.key);
     const spec = k && types[k.id]?.(k.params);
-    if (!spec) continue;
+    if (!spec || !supportsDuelSpecifiers(spec, k.params)) continue;
     const outs = m.outcomes || [];
     if (outs.length !== 2 || outs.some(o => !validOdds(o.price))) continue;
     let line = 0;
@@ -306,19 +351,20 @@ export function parseDuelEvent(ev, now = Date.now(), profile = 'esports') {
         const l = parsed.map(p => p.line);
         if (l.some(x => !isHalf(x)) || Math.abs(l[0] + l[1]) > 1e-9) continue; // must be +x / -x
         line = idx[0] === 0 ? l[0] : l[1];
+        if (Math.abs(Math.abs(line) - Math.abs(+k.params.hcp)) > 1e-9) continue;
       }
       parsed.forEach((p, i) => { sides[idx[i]] = { price: p.price, label: p.label, open: p.open, move: p.move, updated: p.updated }; });
     }
     if (!sides[0] || !sides[1]) continue;
     const unit = spec.unit || winUnit(profile);
     const key = marketKey(spec.kind, spec.scope, unit, line);
-    markets.set(key, { key, ...spec, unit, line, outs: sides, duelKey: m.key });
+    addUniqueMarket(markets, marketConflicts, { key, ...spec, unit, line, outs: sides, duelKey: m.key }, sameDuelMarket);
   }
   if (profile === 'soccer') for (const x of soccerResult(book || { markets: [] }, teams, extra)) markets.set(x.key, x);
   if (!markets.size) return { skip: 'нет рынков на две команды (аутрайт или пусто)' };
   return {
     src: 'duel', id: String(ev.id), title: `${teams[0]} vs ${teams[1]}`, tournament: ev.tournament || '', profile,
-    url: ev.duel_url || 'https://duel.com/sports', start, teams, markets, updated: book?.last_update || null,
+    url: ev.duel_url || 'https://duel.com/sports', start, teams, markets, marketConflicts, updated: book?.last_update || null,
   };
 }
 
