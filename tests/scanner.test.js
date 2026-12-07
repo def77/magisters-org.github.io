@@ -141,8 +141,9 @@ test('a real arb is found and sized; a near-resolved price is not an arb', () =>
   assert.equal(a.duelLeg.label, 'FORZE Reload');
   const q = polyCost(0.18, ml.outs[1].fee) + 1 / 1.26;
   assert.ok(Math.abs(a.sum - q) < 1e-9);
-  assert.ok(Math.abs(a.polyUsd + a.duelStake - 100) < 1e-9);
-  assert.ok(Math.abs(a.polyShares - a.duelStake * 1.26) < 1e-9); // same payout either way
+  assert.ok(Math.abs(a.polyUsd + a.duelStake - a.spent) < 1e-9);
+  assert.ok(a.spent < 100 && a.bankTooBig);
+  assert.ok(Math.abs(a.polyShares - a.duelStake * 1.26) < 0.013); // Duel stake rounded to cents
   assert.equal(a.maxShares, 50); // the 0.25 level is not an arb any more
   cheap.set(ml.outs[1].token, [{ price: '0.01', size: '500' }]);
   const r2 = comparePair(pairs[0], cheap, {}, BEFORE).find(r => r.market.key === ml.key && r.pSide === 'G2 Ares');

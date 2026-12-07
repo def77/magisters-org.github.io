@@ -32,7 +32,7 @@ export function arbMessage(r, { bankroll, sportLabel = '' } = {}) {
     `${esc(sportLabel)}${sportLabel ? ' · ' : ''}<b>${esc(r.poly.title)}</b> · ${when(r.poly.start)}`,
     `${esc(r.label)}`,
     '',
-    `🔵 Polymarket: <b>${esc(r.pSide)}</b> — купить ${r.polyShares.toFixed(1)} акций по ${r.polyLeg.price.toFixed(3)} (≈${usd(r.polyUsd)})`,
+    `🔵 Polymarket: <b>${esc(r.pSide)}</b> — купить ${r.polyShares.toFixed(2)} акций по ${(r.averagePrice ?? r.polyLeg.price).toFixed(3)} в среднем (≈${usd(r.polyUsd)})`,
     `🟠 Duel: <b>${esc(r.duelLeg.label)}</b> @${r.duelLeg.price} — ставка ${usd(r.duelStake)}`,
     '',
     `Банк ${usd(bankroll)} → +${usd(r.profitUsd)}${r.maxBank != null ? ` · стакан до ${usd(r.maxBank)}` : ''}`,

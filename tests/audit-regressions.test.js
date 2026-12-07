@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { matchGames, comparePair, isStale, polyCost } from '../js/compare.js';
+import { parseDuelEvent, parsePolyEvent } from '../js/markets.js';
+import { teamScore } from '../js/names.js';
+import { calcArb } from '../js/calc.js';
+
+const now = Date.parse('2026-12-07T12:00:00Z');
+const start = new Date(now + 3600e3);
+const event = (id, teams = ['Alpha', 'Bravo']) => ({ id, teams, start });
+const key = 'win|match|maps|0';
+const pair = {
+  poly: { ...event('p'), markets: new Map([[key, { key, kind: 'win', scope: 'match', outs: [{ token: 'a', minSize: 5, fee: { rate: 0.05 } }, { token: 'b' }] }]]) },
+  duel: { ...event('d'), markets: new Map([[key, { key, kind: 'win', scope: 'match', outs: [{ price: 2 }, { price: 2 }] }]]) },
+  perm: [0, 1],
+};
+const quotes = (...levels) => new Map([['a', levels.map(([price, size]) => ({ price, size }))]]);
+
+test('three competing events do not remove an unrelated pair', () => {
+  const unrelated = event('other', ['Charlie', 'Delta']);
+  const result = matchGames([event('1'), unrelated, event('2'), event('3')], [event('d'), unrelated]);
+  assert.deepEqual(result.pairs.map(p => p.poly.id), ['other']);
+  assert.deepEqual(result.doubt.map(p => p.poly.id), ['1', '2', '3']);
+});
+
+test('missing kickoff and ambiguous team permutations cannot confirm a match', () => {
+  assert.equal(matchGames([{ ...event('p'), start: new Date(NaN) }], [event('d')]).pairs.length, 0);
+  assert.equal(matchGames([event('p', ['NAVI', 'Natus Vincere'])], [event('d', ['NAVI', 'Natus Vincere'])]).pairs.length, 0);
+});
+
+test('team normalization preserves Unicode letters and roster boundaries', () => {
+  assert.equal(teamScore('Динамо 2', 'Спартак 2'), 0);
+  assert.equal(teamScore('Alpha B', 'AlphaB'), 0);
+  assert.doesNotThrow(() => teamScore('constructor', 'Constructor'));
+});
+
+test('multi-level fill charges fees at each price and uses the actual spent amount', () => {
+  const [r] = comparePair(pair, quotes([0.45, 50], [0.30, 2]), { bankroll: 100 }, now);
+  const spend = 2 * polyCost(0.30, { rate: 0.05 }) + 50 * polyCost(0.45, { rate: 0.05 });
+  assert.equal(r.polyShares, 52);
+  assert.equal(r.duelStake, 26);
+  assert.ok(Math.abs(r.polyUsd - spend) < 1e-10);
+  assert.ok(Math.abs(r.profitPct - (52 / (spend + 26) - 1) * 100) < 1e-10);
+  assert.equal(r.bankTooBig, true);
+});
+
+test('insufficient minimum fill or unknown enabled fee prevents an arb', () => {
+  assert.equal(comparePair(pair, quotes([0.30, 2]), {}, now)[0].arb, false);
+  const p = parsePolyEvent({ id: 1, startTime: start.toISOString(), markets: [
+    { id: 1, sportsMarketType: 'moneyline', outcomes: ['Alpha', 'Bravo'], clobTokenIds: ['a', 'b'], feesEnabled: true },
+  ] }, 'cs2', now);
+  assert.equal(comparePair({ ...pair, poly: p }, quotes([0.30, 50]), {}, now)[0].arb, false);
+});
+
+test('Duel age limit rejects missing, malformed, old and far-future timestamps', () => {
+  for (const date of [null, 'bad', now - 11 * 60e3, now + 60e3]) assert.equal(isStale(date, 10, now), true);
+  assert.equal(isStale(now - 60e3, 10, now), false);
+  assert.equal(isStale(null, 0, now), false);
+});
+
+test('Duel parsing requires its own bookmaker and prefers an outcome timestamp', () => {
+  const raw = { id: 1, commence_time: start.toISOString(), home_team: 'Alpha', away_team: 'Bravo' };
+  const market = { key: 'm_186', last_update: new Date(now).toISOString(), outcomes: [
+    { name: 'Alpha', price: 2, last_update: new Date(now - 60e3).toISOString() }, { name: 'Bravo', price: 2 },
+  ] };
+  assert.ok(parseDuelEvent({ ...raw, bookmakers: [{ key: 'other', markets: [market] }] }, now).skip);
+  const d = parseDuelEvent({ ...raw, bookmakers: [{ key: 'duel', markets: [market] }] }, now);
+  assert.equal(d.markets.get(key).outs[0].updated, market.outcomes[0].last_update);
+});
+
+test('calculator rounding respects the requested cap and rejects nonfinite inputs', () => {
+  const r = calcArb({ price: 0.30, odds: 1.5, amount: 100, roundDuel: 5 });
+  assert.ok(r.total <= 100);
+  assert.equal(calcArb({ price: 0.30, odds: Infinity, amount: 100 }), null);
+  assert.equal(calcArb({ price: 0.30, odds: 1.5, amount: 1, roundDuel: 5 }), null);
+});
+
+test('CLOB minimum size and settlement mismatch both suppress trade signals', () => {
+  const book = new Map([['a', { asks: [{ price: 0.30, size: 12 }], minSize: 20 }]]);
+  const [small] = comparePair(pair, book, {}, now);
+  assert.equal(small.arb, false);
+  assert.equal(small.belowMin, 20);
+  const [risk] = comparePair(pair, quotes([0.30, 50]), { settlementRisk: 'разный порядок расчёта' }, now);
+  assert.equal(risk.arb, false);
+  assert.deepEqual(risk.problems, ['разный порядок расчёта']);
+});

@@ -45,7 +45,7 @@ test('a Duel price above the fair line becomes a value bet with a Kelly stake', 
   const { pair } = setup();
   const ml = pair.duel.markets.get('win|match|maps|0');
   ml.outs[1].price = 5.0; // G2 Ares on Duel
-  const s = { maxAgeMin: 0, minEV: 3, valueBank: 1000, kellyFraction: 0.25 };
+  const s = { maxAgeMin: 0, minEV: 3, minDepthUsd: 0, valueBank: 1000, kellyFraction: 0.25 };
   const v = valueBets(pair, books, s, BEFORE).find(r => r.market.key === 'win|match|maps|0' && r.side === 'G2 Ares');
   assert.ok(v.value, `EV ${v.evPct}`);
   const k = (v.p * 5 - 1) / 4;
@@ -68,7 +68,20 @@ test('wide spread and stale market are not value bets', () => {
   // each Duel market has its own update time: 11:27:41 for the match winner
   const late = Date.parse('2026-11-18T11:40:00Z');
   const r2 = valueBets(pair, books, { maxAgeMin: 10, minEV: 3 }, late).find(x => x.market.key === ml.key && x.side === 'G2 Ares');
-  assert.match(r2.problems.join(), /старше 10 мин/);
+  assert.match(r2.problems.join(), /нет свежей отметки/);
   const arb = comparePair(pair, books, { maxAgeMin: 10 }, late).find(x => x.market.key === ml.key);
-  assert.match(arb.problems.join(), /старше 10 мин/);
+  assert.match(arb.problems.join(), /нет свежей отметки/);
+});
+
+test('a narrow liquid book cannot hide the wide thin book used in the probability', () => {
+  const { p, pair } = setup();
+  const ml = p.markets.get('win|match|maps|0');
+  const mixed = new Map(books);
+  mixed.set(ml.outs[0].token, { asks: [{ price: 0.76, size: 200 }], bids: [{ price: 0.74, size: 200 }] });
+  mixed.set(ml.outs[1].token, { asks: [{ price: 0.35, size: 2 }], bids: [{ price: 0.15, size: 2 }] });
+  pair.duel.markets.get(ml.key).outs[1].price = 9;
+  const row = valueBets(pair, mixed, {}, BEFORE).find(r => r.market.key === ml.key && r.i === 1);
+  assert.equal(row.value, false);
+  assert.match(row.problems.join(), /спред/);
+  assert.match(row.problems.join(), /меньше 20/);
 });

@@ -4,18 +4,26 @@ const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 
 /** Local order book: asks/bids as Map(price -> size). */
 export class Book {
-  constructor() { this.asks = new Map(); this.bids = new Map(); this.ts = 0; }
+  constructor() { this.asks = new Map(); this.bids = new Map(); this.ts = 0; this.receivedAt = 0; this.minSize = null; }
   snapshot(msg) {
+    if (+msg.timestamp > 0 && +msg.timestamp < this.ts) return;
     this.asks = new Map((msg.asks || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
     this.bids = new Map((msg.bids || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
-    this.ts = +msg.timestamp || Date.now();
+    this.ts = +msg.timestamp || this.ts;
+    this.receivedAt = Date.now();
+    this.minSize = +msg.min_order_size || null;
   }
   /** side SELL = an ask level, BUY = a bid level; size 0 removes the level. */
   change(c, ts) {
-    const side = String(c.side).toUpperCase() === 'SELL' ? this.asks : this.bids;
+    if (+ts > 0 && +ts < this.ts) return;
+    const type = String(c.side).toUpperCase();
+    if (type !== 'SELL' && type !== 'BUY') return;
+    const side = type === 'SELL' ? this.asks : this.bids;
     const p = +c.price, s = +c.size;
+    if (!(p > 0 && p < 1 && Number.isFinite(s) && s >= 0)) return;
     if (s > 0) side.set(p, s); else side.delete(p);
-    this.ts = +ts || Date.now();
+    this.ts = +ts || this.ts;
+    this.receivedAt = Date.now();
   }
   /** Asks cheapest first, in the shape the REST /books endpoint returns. */
   askLevels() { return [...this.asks].sort((a, b) => a[0] - b[0]).map(([price, size]) => ({ price, size })); }
@@ -63,31 +71,54 @@ export class PolyStream {
     if (added || !this.ws) this.connect();
   }
   connect() {
-    try { this.ws?.close(); } catch {}
+    const previous = this.ws;
+    this.ws = null;
+    clearInterval(this.ping);
+    this.invalidate();
+    try { previous?.close(); } catch {}
     const ws = new WebSocket(WS_URL);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws || this.closed) return;
       this.retry = 0; this.onStatus('on');
       ws.send(JSON.stringify({ assets_ids: [...this.tokens], type: 'market' }));
       clearInterval(this.ping); this.ping = setInterval(() => { try { ws.send('PING'); } catch {} }, 10000);
     };
     ws.onmessage = e => {
+      if (this.ws !== ws || this.closed) return;
       let d; try { d = JSON.parse(e.data); } catch { return; } // "PONG"
-      for (const t of applyMessage(this.books, d)) this.pending.add(t);
+      for (const t of applyMessage(this.books, d)) {
+        if (this.tokens.has(t)) this.pending.add(t);
+        else this.books.delete(t);
+      }
       if (!this.raf) this.raf = (globalThis.requestAnimationFrame || (f => setTimeout(f, 50)))(() => {
         this.raf = null; const ch = this.pending; this.pending = new Set(); if (ch.size) this.onChange(ch);
       });
     };
     ws.onclose = () => {
-      clearInterval(this.ping);
       if (this.ws !== ws || this.closed) return;
+      clearInterval(this.ping);
+      this.invalidate();
       this.onStatus('off');
       const wait = Math.min(30000, 1000 * 2 ** this.retry++);
       setTimeout(() => { if (!this.closed && this.ws === ws) this.connect(); }, wait);
     };
     ws.onerror = () => { try { ws.close(); } catch {} };
   }
-  stop() { this.closed = true; clearInterval(this.ping); try { this.ws?.close(); } catch {} this.ws = null; this.onStatus('off'); }
+  invalidate() {
+    const tokens = new Set(this.books.keys());
+    this.books.clear();
+    if (tokens.size) this.onChange(tokens);
+  }
+  stop() {
+    this.closed = true;
+    clearInterval(this.ping);
+    const ws = this.ws;
+    this.ws = null;
+    try { ws?.close(); } catch {}
+    this.invalidate();
+    this.onStatus('off');
+  }
   /** Map(token -> { asks, bids }) for compare.js, only for books we hold a snapshot of. */
-  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels() }])); }
+  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels(), receivedAt: b.receivedAt, minSize: b.minSize }])); }
 }

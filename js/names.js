@@ -24,15 +24,15 @@ const ALIASES = {
 
 export function tokens(name) {
   const s = String(name || '')
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .normalize('NFD').replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/\.(?=\w)/g, '') // "FORZE.R" stays one word, "bc.game" -> "bcgame"
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
   let t = s.split(' ').filter(w => w && !GENERIC.has(w));
   const joined = t.join(' ');
-  if (ALIASES[joined]) t = ALIASES[joined].split(' ');
+  if (Object.hasOwn(ALIASES, joined)) t = ALIASES[joined].split(' ');
   return t;
 }
 
@@ -45,11 +45,11 @@ export function teamScore(a, b) {
   if (!ta.length || !tb.length) return 0;
   const ja = ta.join(' '), jb = tb.join(' ');
   if (ja === jb) return 1;
-  if (ta.join('') === tb.join('')) return 0.98; // "ex RUSTEC" vs "exRUSTEC"
   const sa = new Set(ta), sb = new Set(tb);
   const onlyA = ta.filter(w => !sb.has(w)), onlyB = tb.filter(w => !sa.has(w));
   // an extra roster word on one side means academy / second team: never the same team
   if ([...onlyA, ...onlyB].some(w => ROSTER_WORDS.has(w))) return 0;
+  if (ta.join('') === tb.join('')) return 0.98; // "ex RUSTEC" vs "exRUSTEC"
   if (!onlyA.length || !onlyB.length) {
     // one name contains the other: "Aurora" vs "Aurora Gaming" (generic already removed) or "Spirit" vs "Team Spirit"
     const extra = onlyA.length + onlyB.length;

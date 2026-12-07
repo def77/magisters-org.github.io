@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - audit/github-actions-tests-20261207
+      - audit/arb-correctness-20261207
   pull_request:
   workflow_dispatch:
 permissions:
@@ -17,3 +18,4 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
+      - run: for file in js/*.js; do node --check "$file" || exit 1; done

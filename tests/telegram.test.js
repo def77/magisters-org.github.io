@@ -23,7 +23,7 @@ const row = {
 test('arb message has both legs with amounts, and link buttons', () => {
   const t = arbMessage(row, { bankroll: 100, sportLabel: 'Counter-Strike 2' });
   assert.match(t, /Вилка \+1\.93%/);
-  assert.match(t, /Polymarket: <b>G2 Ares<\/b> — купить 101\.9 акций по 0\.180 \(≈\$19\.10\)/);
+  assert.match(t, /Polymarket: <b>G2 Ares<\/b> — купить 101\.90 акций по 0\.180 в среднем \(≈\$19\.10\)/);
   assert.match(t, /Duel: <b>FORZE Reload<\/b> @1\.26 — ставка \$80\.90/);
   assert.match(t, /Банк \$100 → \+\$1\.93 · стакан до \$39\.24/);
   assert.match(arbMessage({ ...row, suspicious: true, poly: { ...row.poly, title: 'A <b> & B' } }, { bankroll: 100 }), /⚠️.*A &lt;b&gt; &amp; B/s);

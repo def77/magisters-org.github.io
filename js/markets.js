@@ -61,7 +61,12 @@ const POLY_TYPES = {
 };
 function numberIn(text, word) { const g = String(text || '').match(new RegExp(`\\b(?:${word})\\s*(\\d)\\b`, 'i')); return g ? +g[1] : null; }
 
-const feeOf = m => (m.feesEnabled && m.feeSchedule ? { rate: +m.feeSchedule.rate || 0, exponent: m.feeSchedule.exponent == null ? 1 : +m.feeSchedule.exponent } : null);
+function feeOf(m) {
+  if (m.feesEnabled === false) return null;
+  const rate = num(m.feeSchedule?.rate), exponent = num(m.feeSchedule?.exponent ?? 1);
+  if (Number.isFinite(rate) && rate >= 0 && Number.isFinite(exponent) && exponent >= 0) return { rate, exponent };
+  return undefined; // fee status unknown
+}
 // football markets settled with extra time or penalties are not the 90-minute result Duel prices
 const BEYOND_90 = /extra[- ]time|penalt(y|ies) shoot|advance|qualif/i;
 
@@ -76,8 +81,9 @@ function teamIndex(teams, name) {
 }
 
 function polyLeg(m, tokens, i, label) {
+  const fee = feeOf(m);
   return {
-    token: tokens[i], label, fee: feeOf(m), marketId: m.id, minSize: num(m.orderMinSize),
+    token: tokens[i], label, fee, feeUnknown: fee === undefined, marketId: m.id, minSize: num(m.orderMinSize),
     // Gamma top of book, used only when the CLOB order book cannot be loaded
     gammaAsk: i === 0 ? num(m.bestAsk) : (num(m.bestBid) != null ? r4(1 - num(m.bestBid)) : null),
   };
@@ -117,8 +123,8 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
   for (const m of open) {
     const outs = parseArr(m.outcomes).map(s => String(s).trim());
     const tokens = parseArr(m.clobTokenIds);
-    if (outs.length !== 2 || tokens.length !== 2) continue;
-    if (profile === 'soccer' && BEYOND_90.test(m.description || '')) continue;
+    if (outs.length !== 2 || tokens.length !== 2 || !tokens.every(t => typeof t === 'string' && t.trim()) || tokens[0] === tokens[1]) continue;
+    if (profile === 'soccer' && BEYOND_90.test([m.description, m.question, m.groupItemTitle].join(' '))) continue;
     // football result: "Will X win?" / "draw?" with Yes/No outcomes
     if (profile === 'soccer' && m.sportsMarketType === 'moneyline') {
       if (!/^yes$/i.test(outs[0]) || !/^no$/i.test(outs[1])) continue;
@@ -243,10 +249,10 @@ function soccerResult(book, teams, extra) {
   if (!m1 || !m10) return [];
   const who = name => (/^draw$/i.test(String(name).trim()) ? 1 : [0, 2][teams.indexOf(String(name).trim())]);
   const single = new Map(), dbl = new Map();
-  for (const o of m1.outcomes || []) { const x = who(o.name); if (x != null && o.price > 1) single.set(x, o); }
+  for (const o of m1.outcomes || []) { const x = who(o.name); if (x != null && validOdds(o.price)) single.set(x, o); }
   for (const o of m10.outcomes || []) {
     const parts = String(o.name).split(/\s+or\s+/i).map(who);
-    if (parts.length !== 2 || parts.includes(undefined) || !(o.price > 1)) continue;
+    if (parts.length !== 2 || parts.includes(undefined) || parts[0] === parts[1] || !validOdds(o.price)) continue;
     dbl.set(3 - parts[0] - parts[1], o); // the result NOT covered: 0+1+2 = 3
   }
   const out = [];
@@ -269,16 +275,16 @@ export function parseDuelEvent(ev, now = Date.now(), profile = 'esports') {
   if (!start || start.getTime() <= now) return { skip: 'время начала прошло' };
   if (isVirtual(ev)) return { skip: 'виртуальный матч' };
   const teams = [String(ev.home_team || '').trim(), String(ev.away_team || '').trim()];
-  const book = (ev.bookmakers || []).find(b => b.key === 'duel') || (ev.bookmakers || [])[0];
+  const book = (ev.bookmakers || []).find(b => b.key === 'duel');
   const markets = new Map();
-  const extra = (o, m) => ({ open: num(o.open_price), move: num(o.move), updated: m.last_update || book.last_update || null });
+  const extra = (o, m) => ({ open: num(o.open_price), move: num(o.move), updated: o.last_update ?? m.last_update ?? book.last_update ?? null });
   const types = DUEL_TYPES[profile] || {};
   for (const m of book?.markets || []) {
     const k = parseDuelKey(m.key);
     const spec = k && types[k.id]?.(k.params);
     if (!spec) continue;
     const outs = m.outcomes || [];
-    if (outs.length !== 2 || outs.some(o => !(o.price > 1))) continue;
+    if (outs.length !== 2 || outs.some(o => !validOdds(o.price))) continue;
     let line = 0;
     const sides = [];
     if (spec.kind === 'total') {
@@ -329,6 +335,7 @@ export function parseDate(s) {
   const d = new Date(String(s).trim().replace(' ', 'T'));
   return isNaN(d) ? null : d;
 }
+const validOdds = value => Number.isFinite(+value) && +value > 1;
 const r4 = x => Math.round(x * 1e4) / 1e4;
 export const signed = x => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x);
 

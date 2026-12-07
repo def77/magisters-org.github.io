@@ -11,17 +11,21 @@ import { polyCost, polyFee } from './compare.js';
  */
 export function calcArb({ price, fee = null, extraPct = 0, odds, mode = 'bank', amount = 100, roundDuel = 0 }) {
   const q1 = polyCost(price, fee, extraPct), q2 = 1 / odds;
-  if (!(price > 0 && price < 1 && odds > 1 && amount > 0)) return null;
+  if (![price, odds, amount, q1, roundDuel, extraPct].every(Number.isFinite)
+      || !(price > 0 && price < 1 && odds > 1 && amount > 0 && q1 > 0)
+      || extraPct < 0 || roundDuel < 0 || !['bank', 'poly', 'duel'].includes(mode)) return null;
   let shares;
   if (mode === 'bank') shares = amount / (q1 + q2);
   else if (mode === 'poly') shares = amount / q1;
   else shares = amount * odds;
   let duelStake = shares * q2;
   if (roundDuel > 0) {
-    duelStake = Math.max(roundDuel, Math.round(duelStake / roundDuel) * roundDuel);
+    duelStake = Math.floor(duelStake / roundDuel + Number.EPSILON) * roundDuel;
     shares = duelStake * odds; // same payout on both sides
   }
   shares = Math.floor(shares * 100) / 100;
+  if (!(shares > 0 && duelStake > 0) || !Number.isFinite(shares)) return null;
+  if (roundDuel === 0 && mode !== 'duel') duelStake = shares * q2;
   const polyUsd = shares * q1, feeUsd = shares * (polyFee(price, fee) + price * extraPct / 100);
   const total = polyUsd + duelStake;
   const winPoly = shares - total, winDuel = duelStake * odds - total;

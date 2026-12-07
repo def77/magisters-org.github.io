@@ -43,7 +43,12 @@ export async function polyBooks(tokens) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(chunk.map(t => ({ token_id: t }))),
     });
-    for (const b of data || []) map.set(b.asset_id, { asks: b.asks || [], bids: b.bids || [] });
+    const receivedAt = Date.now();
+    for (const b of data || []) {
+      if (chunk.includes(b.asset_id) && Array.isArray(b.asks) && Array.isArray(b.bids)) {
+        map.set(b.asset_id, { asks: b.asks, bids: b.bids, minSize: +b.min_order_size, receivedAt });
+      }
+    }
   }
   return map;
 }

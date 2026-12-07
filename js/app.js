@@ -1,7 +1,7 @@
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
 import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, resultLabel, toCSV } from './journal.js';
 import { parsePolyEvent, parseDuelEvent, duelEventStub, mergePolyGames } from './markets.js';
-import { matchGames, comparePair, valueBets, toPolyFrame } from './compare.js';
+import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime } from './compare.js';
 import { PolyStream } from './live.js';
 import { calcArb } from './calc.js';
 import { LineLog } from './movement.js';
@@ -52,6 +52,7 @@ const DEFAULTS = {
 const FIELDS = ['duelKey', 'bankroll', 'minProfit', 'maxProfit', 'maxAgeMin', 'extraPolyPct', 'horizonH', 'maxDuelEvents', 'duelSec', 'duelHotSec', 'hotSum', 'discoveryMin', 'minEV', 'maxSpread', 'minDepthUsd', 'kellyFraction', 'valueBank', 'lagPP',
   'tgToken', 'tgChat', 'tgArbs', 'tgValues', 'tgMinProfit', 'tgMinEV'];
 const LS = 'duelpoly.settings.v2';
+const BOOK_MAX_AGE_MS = 120_000;
 const CREDITS_PER_EVENT = 10; // refreshes usually ask for one or two events at a time: 10 each
 
 const $ = s => document.querySelector(s);
@@ -145,7 +146,22 @@ async function discover() {
     for (const p of pairs) found.set(p.poly.id, { ...p, sp, dSport: dSport.key });
     log(`${sp.label}: Polymarket ${poly.length}, Duel ${stubs.length}, пар ${pairs.length}${d.length ? `, под вопросом ${d.length}` : ''}`);
   }
-  // keep the nearest pairs within the limit; carry Duel odds over for pairs we already track
+  // Several Polymarket series may share one Duel sport (e.g. domestic cups and leagues).
+  const claims = new Map();
+  for (const p of found.values()) {
+    const key = JSON.stringify([p.dSport, p.duel.id]);
+    const group = claims.get(key) || [];
+    group.push(p);
+    claims.set(key, group);
+  }
+  for (const group of claims.values()) {
+    if (group.length < 2) continue;
+    for (const p of group) {
+      found.delete(p.poly.id);
+      doubt.push({ ...p, why: 'на один матч Duel претендуют события из нескольких серий Polymarket' });
+    }
+  }
+  // keep the nearest pairs within the limit; retain history for known events
   // esports first (the main focus), then by start time
   const chosen = [...found.values()].sort((a, b) => (a.sp.profile !== 'esports') - (b.sp.profile !== 'esports') || a.poly.start - b.poly.start);
   const keep = chosen.slice(0, Math.max(1, S.maxDuelEvents | 0));
@@ -153,8 +169,8 @@ async function discover() {
   const next = new Map();
   for (const p of keep) {
     const old = state.tracked.get(p.poly.id);
-    const sameEvent = old && old.duelStubId === p.duel.id;
-    next.set(p.poly.id, { ...p, log: sameEvent ? old.log : new LineLog(), duelTitle: p.duel.title, duel: old && old.duelStubId === p.duel.id ? old.duel : null, duelAt: old?.duelStubId === p.duel.id ? old.duelAt : 0, duelStubId: p.duel.id, rows: old?.rows || [] });
+    const sameEvent = old && old.dSport === p.dSport && old.duelStubId === p.duel.id;
+    next.set(p.poly.id, { ...p, log: sameEvent ? old.log : new LineLog(), duelTitle: p.duel.title, duel: null, duelAt: 0, duelStubId: p.duel.id, rows: [] });
   }
   for (const p of chosen.slice(keep.length)) next.set(p.poly.id, { ...p, log: new LineLog(), duelTitle: p.duel.title, duelStubId: p.duel.id, duel: null, rows: [], skipped: true });
   state.tracked = next; state.doubt = doubt; state.alone = alone; state.discoverAt = Date.now();
@@ -182,7 +198,9 @@ async function refreshDuel(all = false) {
       const d = raw && parseDuelEvent(raw, Date.now(), t.sp.profile);
       t.duelAt = Date.now(); state.duelTickAt = t.duelAt;
       if (!d || d.skip) { t.duel = null; t.duelSkip = d?.skip || 'нет коэффициентов'; continue; }
-      t.duel = d; t.duelSkip = null;
+      const freshPair = matchGames([t.poly], [d]).pairs[0];
+      if (!freshPair) { t.duel = null; t.duelSkip = 'изменились данные матча Duel'; continue; }
+      t.duel = d; t.perm = freshPair.perm; t.duelSkip = null;
       for (const m of d.markets.values()) { const pm = toPolyFrame(m, t.perm); t.log.duelPrices(pm.key, pm.outs.map(o => o.price), t.duelAt); }
     }
     state.spent = api.spent;
@@ -204,24 +222,23 @@ function watchTokens() {
   return tokens;
 }
 
-function booksFor(t) {
-  const live = stream.books;
-  const m = new Map();
-  for (const tok of t.tokens || []) {
-    const b = live.get(tok);
-    if (b) m.set(tok, { asks: b.askLevels(), bids: b.bidLevels() });
-    else if (state.restBooks.has(tok)) m.set(tok, state.restBooks.get(tok));
+function booksFor(t, now) {
+  const books = new Map();
+  for (const token of t.tokens || []) {
+    const b = bookOf(token, now);
+    if (b) books.set(token, b);
   }
-  return m;
+  return books;
 }
 function recompute(t) {
   if (!t.duel) { t.rows = []; t.values = []; t.best = null; return; }
-  if (t.poly.start <= Date.now()) { t.rows = []; t.values = []; t.best = null; t.started = true; return; }
-  const pair = { poly: t.poly, duel: t.duel, perm: t.perm, score: t.score }, books = booksFor(t);
-  t.rows = comparePair(pair, books, S);
-  t.values = valueBets(pair, books, S);
+  if (Math.min(t.poly.start, t.duel.start) <= Date.now()) { t.rows = []; t.values = []; t.best = null; t.started = true; return; }
+  const now = Date.now();
+  const pair = { poly: t.poly, duel: t.duel, perm: t.perm, score: t.score }, books = booksFor(t, now);
+  t.rows = comparePair(pair, books, { ...S, settlementRisk: t.sp.risk }, now);
+  t.values = valueBets(pair, books, S, now);
   // line movement: remember Polymarket's fair line, then compare with when Duel last moved
-  const now = Date.now(), opt = { minMove: S.lagPP / 100 };
+  const opt = { minMove: S.lagPP / 100 };
   for (const v of t.values) if (v.fair && v.i === 0) t.log.fairP(v.market.key, v.fair.p[0], now);
   for (const v of t.values) v.move = t.log.signal(v.market.key, v.i, now, opt);
   for (const r of t.rows) r.move = t.log.signal(r.market.key, 1 - r.pi, now, opt);
@@ -229,8 +246,9 @@ function recompute(t) {
   for (const e of state.journal) {
     if (e.result || e.polyKey !== t.poly.id || now >= e.start) continue;
     const dm = [...t.duel.markets.values()].map(m => toPolyFrame(m, t.perm)).find(m => m.key === e.marketKey);
-    const odds = dm?.outs[e.duelIdx]?.price;
-    const v = t.values.find(x => x.market.key === e.marketKey && x.i === e.duelIdx && x.fair);
+    const leg = dm?.outs[e.duelIdx];
+    const odds = leg && !isStale(leg.updated ?? t.duel.updated, S.maxAgeMin, now) ? leg.price : null;
+    const v = t.values.find(x => x.market.key === e.marketKey && x.i === e.duelIdx && x.fair && !x.problems.length);
     if (odds) { e.close = { odds, fairP: v ? v.p : e.close?.fairP ?? null, at: now }; state.journalDirty = true; }
   }
   const clean = t.rows.filter(r => !r.problems.length);
@@ -252,7 +270,7 @@ async function fullScan() {
     await discover();
     await refreshDuel(true);
     const tokens = watchTokens();
-    try { state.restBooks = await polyBooks(tokens); } catch (e) { log('Стаканы Polymarket: ' + e.message, 'warn'); state.restBooks = new Map(); }
+    try { state.restBooks = await polyBooks(tokens); state.restRefreshAt = Date.now(); } catch (e) { log('Стаканы Polymarket: ' + e.message, 'warn'); state.restBooks = new Map(); }
     state.spent = api.spent;
     state.tracked.forEach(recompute);
     const arbs = allRows().filter(isArb).length;
@@ -279,15 +297,21 @@ async function liveTick() {
     if (Date.now() - state.discoverAt > S.discoveryMin * 60e3) { await fullScan(); return; }
     state.busy = true;
     const n = await refreshDuel(false);
+    if (Date.now() - (state.restRefreshAt || 0) >= 60_000) {
+      state.restRefreshAt = Date.now();
+      const tokens = [...state.tracked.values()].flatMap(t => t.tokens || []);
+      const now = Date.now();
+      if (tokens.some(token => now - (bookOf(token, now)?.receivedAt ?? 0) > 60_000)) {
+        state.restBooks = await polyBooks(tokens);
+      }
+    }
     if (n) {
-      state.tracked.forEach(recompute);
-      render();
       if (Date.now() - (state.accountAt || 0) > 60e3) { state.accountAt = Date.now(); updateCredits(); } // /account is free
     }
   } catch (e) {
     log(e.message, 'error');
     if (e.status === 402 || e.status === 401 || e.status === 403) stopLive();
-  } finally { state.busy = false; renderCredits(); }
+  } finally { state.busy = false; state.tracked.forEach(recompute); render(); }
 }
 async function startLive() {
   if (!needKey()) return;
@@ -312,6 +336,10 @@ const usd = x => '$' + (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(2));
 const when = d => d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const hm = ms => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s} с` : s < 5400 ? `${Math.round(s / 60)} мин` : `${Math.round(s / 3600)} ч`; };
+const quoteAge = r => {
+  const ts = quoteTime(r.duelLeg.updated ?? r.duel.updated);
+  return Number.isFinite(ts) && ts <= Date.now() ? `${ago(ts)} назад` : 'без отметки времени';
+};
 const signedUsd = x => (x >= 0 ? '+' : '−') + usd(Math.abs(x));
 const allRows = () => [...state.tracked.values()].flatMap(t => t.rows.map(r => ({ ...r, t })));
 const allValues = () => [...state.tracked.values()].flatMap(t => (t.values || []).map(v => ({ ...v, t })));
@@ -376,15 +404,15 @@ function render() {
 
   $('#arbBody').innerHTML = arbs.length ? arbs.map(r => `<tr class="${rowCls(r.id, now)}" data-pick="${esc(r.id)}">
       <td>${timeCell(r.id)}</td>
-      <td><span class="profit ${r.suspicious ? 'sus' : ''}">+${r.profitPct.toFixed(2)}%</span><div class="sub">${signedUsd(r.profitUsd)} с ${usd(S.bankroll)}</div>${r.suspicious ? '<span class="tag warn">проверь руками</span>' : ''}</td>
+      <td><span class="profit ${r.suspicious ? 'sus' : ''}">+${r.profitPct.toFixed(2)}%</span><div class="sub">${signedUsd(r.profitUsd)} с ${usd(r.spent)}</div>${r.suspicious ? '<span class="tag warn">проверь руками</span>' : ''}</td>
       <td>${gameCell(r)}</td>
       <td><div class="sub">${esc(r.label)}</div>
-        <div class="legline"><span class="chip poly">Polymarket</span><span class="side-name">${esc(r.pSide)}</span><span class="odd">${r.polyLeg.price.toFixed(3)}</span>
-          <span class="sub">купить ${copy(r.polyShares.toFixed(2), `${r.polyShares.toFixed(1)} акц.`)} ≈ ${copy(r.polyUsd.toFixed(2), usd(r.polyUsd))}</span>${r.belowMin ? `<span class="tag warn">мин. ${r.belowMin} акций</span>` : ''}</div>
+        <div class="legline"><span class="chip poly">Polymarket</span><span class="side-name">${esc(r.pSide)}</span><span class="odd">${r.averagePrice.toFixed(3)} ср.</span>
+          <span class="sub">купить ${copy(r.polyShares.toFixed(2), `${r.polyShares.toFixed(2)} акц.`)} ≈ ${copy(r.polyUsd.toFixed(2), usd(r.polyUsd))}</span>${r.belowMin ? `<span class="tag warn">мин. ${r.belowMin} акций</span>` : ''}</div>
         <div class="legline"><span class="chip duel">Duel</span><span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span>
-          <span class="sub">ставка ${copy(r.duelStake.toFixed(2), usd(r.duelStake))} · кэф ${ago(r.t.duelAt)} назад${isHot(r.t) && state.live ? ` · обновляю раз в ${S.duelHotSec} с` : ''}</span></div>${moveNote(r.move)}</td>
+          <span class="sub">ставка ${copy(r.duelStake.toFixed(2), usd(r.duelStake))} · кэф ${quoteAge(r)}${isHot(r.t) && state.live ? ` · обновляю раз в ${S.duelHotSec} с` : ''}</span></div>${moveNote(r.move)}</td>
       <td>${r.maxBank != null ? `<b>${usd(r.maxBank)}</b><div class="sub">${r.maxShares.toFixed(0)} акций</div>${r.bankTooBig ? '<span class="tag warn">банк больше стакана</span>' : ''}` : '—'}
-        <div class="sub">${state.live && stream.books.has(r.polyLeg.token) ? 'стакан онлайн' : 'стакан на момент скана'}</div></td>
+        <div class="sub">${bookOf(r.polyLeg.token)?.live ? 'стакан онлайн' : 'стакан на момент скана'}</div></td>
       <td>${acts(r, `<button class="calc-open" data-id="${esc(r.id)}" title="Калькулятор">▦</button><button class="j-arb" data-id="${esc(r.id)}" title="В журнал (суммы для банка из настроек)">＋</button>${hideBtn(r.id)}`)}</td>
     </tr>`).join('') : emptyRow(6, rows.length ? (nHidden && arbsAll.length ? 'Все вилки скрыты.' : state.q ? 'Ничего не найдено.' : 'Вилок нет. Ближайшие к вилке — во вкладке «Сравнения».') : nothing);
 
@@ -439,12 +467,13 @@ function findPick(id) {
   const v = allValues().find(x => x.id === id);
   return v ? { kind: 'value', r: v } : null;
 }
-function bookOf(token) {
-  const b = stream.books.get(token);
-  if (b) return { asks: b.askLevels(), bids: b.bidLevels(), live: true };
+function bookOf(token, now = Date.now()) {
+  const b = state.live ? stream.books.get(token) : null;
   const rb = state.restBooks.get(token);
-  if (!rb) return null;
-  return Array.isArray(rb) ? { asks: rb, bids: [], live: false } : { asks: rb.asks || [], bids: rb.bids || [], live: false };
+  if (b && b.receivedAt >= (rb?.receivedAt || 0) && now - b.receivedAt <= BOOK_MAX_AGE_MS) {
+    return { asks: b.askLevels(), bids: b.bidLevels(), live: true, receivedAt: b.receivedAt, minSize: b.minSize };
+  }
+  return rb && now - rb.receivedAt <= BOOK_MAX_AGE_MS ? { ...rb, live: false } : null;
 }
 const COUPON_EMPTY = '<p class="sub">Нажмите на строку вилки или валуйки — здесь появятся обе ставки и стакан Polymarket.</p>';
 function selectPick(id) {
@@ -478,14 +507,14 @@ function renderCoupon() {
   }
   $('#cpState').innerHTML = kind === 'arb' && !r.arb ? '<span class="tag warn">сейчас не вилка</span>' : kind === 'value' && !r.value ? '<span class="tag warn">сейчас не валуйка</span>' : '';
   if (!state.cpEdited) {
-    if (kind === 'arb') { $('#kPrice').value = r.polyLeg.price; $('#kUsd').value = Math.round(r.polyUsd); }
+    if (kind === 'arb') { $('#kPrice').value = r.polyLeg.price; $('#kUsd').value = r.polyUsd?.toFixed(2) ?? ''; }
     else { $('#kOdds').value = r.duelLeg.price; $('#kUsd').value = Math.max(1, Math.round(r.stake)); }
   }
   const token = kind === 'arb' ? r.polyLeg.token : r.market.outs[r.i].token;
   const polySide = kind === 'arb' ? r.pSide : r.side;
   $('#cpLegs').innerHTML = kind === 'arb'
     ? `<div class="cp-leg"><span class="chip poly">Polymarket</span> <span class="side-name">${esc(r.pSide)}</span><span class="odd">${r.polyLeg.price.toFixed(3)}</span><div class="sub">кф с комиссией ${(1 / r.qPoly).toFixed(3)}</div></div>
-       <div class="cp-leg"><span class="chip duel">Duel</span> <span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span><div class="sub">кэф получен ${ago(r.t.duelAt)} назад</div></div>`
+       <div class="cp-leg"><span class="chip duel">Duel</span> <span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span><div class="sub">кэф ${quoteAge(r)}</div></div>`
     : `<div class="cp-leg"><span class="chip duel">Duel</span> <span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span><div class="sub">EV +${r.evPct.toFixed(1)}% · кэф получен ${ago(r.t.duelAt)} назад</div></div>
        <div class="cp-leg"><span class="chip poly">Справедливо</span> <span class="side-name">${esc(r.side)}</span><span class="odd">${r.fairOdds.toFixed(2)}</span><div class="sub">вероятность ${(r.p * 100).toFixed(1)}% по середине стакана</div></div>`;
   const book = bookOf(token);
@@ -504,12 +533,15 @@ function renderCoupon() {
 function fillCouponOut(kind, r) {
   const out = $('#cpOut');
   if (kind === 'arb') {
-    const res = state.cpRes = calcArb({ price: +$('#kPrice').value, fee: r.polyLeg.fee, extraPct: S.extraPolyPct, odds: r.duelLeg.price, mode: 'poly', amount: +$('#kUsd').value });
+    const res = state.cpRes = !state.cpEdited && r.arb ? {
+      shares: r.polyShares, polyUsd: r.polyUsd, duelStake: r.duelStake, feeUsd: r.feeUsd,
+      total: r.spent, worst: r.profitUsd, worstPct: r.profitPct, price: r.averagePrice,
+    } : state.cpEdited && calcArb({ price: +$('#kPrice').value, fee: r.polyLeg.fee, extraPct: S.extraPolyPct, odds: r.duelLeg.price, mode: 'poly', amount: +$('#kUsd').value });
     out.innerHTML = res ? `<span>Контрактов</span><span>${copy(res.shares.toFixed(2), `<b>${res.shares.toFixed(2)}</b>`)}</span>
       <span>Ставка Duel</span><span>${copy(res.duelStake.toFixed(2), `<b>${usd(res.duelStake)}</b>`)} @${r.duelLeg.price}</span>
       <span>Комиссия Polymarket</span><span>${usd(res.feeUsd)}</span>
       <span>Итого</span><span><b>${usd(res.total)}</b></span>
-      <span>Профит</span><span class="${res.worst >= 0 ? 'pos' : 'neg'}"><b>${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b></span>` : '<span>Проверьте цену (0–1) и сумму</span><span></span>';
+      <span>Профит</span><span class="${res.worst >= 0 ? 'pos' : 'neg'}"><b>${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b></span>${state.cpEdited ? '<span>Расчёт по одной цене, без учёта стакана</span><span></span>' : ''}` : '<span>Нет доступного расчёта по стакану</span><span></span>';
   } else {
     const odds = +$('#kOdds').value, stake = +$('#kUsd').value;
     state.cpRes = odds > 1 && stake > 0 ? { odds, stake } : null;
@@ -550,7 +582,7 @@ function renderCalc() {
   const win = x => `если зайдёт: <b class="${x >= 0 ? 'pos' : 'neg'}">${signedUsd(x)}</b>`;
   $('#cPolyOut').innerHTML = res ? `купить ${copy(res.shares.toFixed(2), `<b>${res.shares.toFixed(2)}</b> акций`)} за ${copy(res.polyUsd.toFixed(2), `<b>${usd(res.polyUsd)}</b>`)} <span class="sub">(комиссия ${usd(res.feeUsd)})</span> · ${win(res.winPoly)}` : '';
   $('#cDuelOut').innerHTML = res ? `поставить ${copy(res.duelStake.toFixed(2), `<b>${usd(res.duelStake)}</b>`)} по ${odds.toFixed(2)} · ${win(res.winDuel)}` : '';
-  $('#cOut').innerHTML = res ? `Итого <b>${usd(res.total)}</b> · Профит <b class="${res.worst >= 0 ? 'pos' : 'neg'}">${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b>` : '<span class="neg">Проверьте цену (0–1) и кэф (&gt; 1)</span>';
+  $('#cOut').innerHTML = res ? `По введённой цене · Итого <b>${usd(res.total)}</b> · Профит <b class="${res.worst >= 0 ? 'pos' : 'neg'}">${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b>` : '<span class="neg">Проверьте цену (0–1) и кэф (&gt; 1)</span>';
 }
 
 /* -------------------------------- Telegram -------------------------------- */
@@ -564,7 +596,7 @@ function notify(arbs, values) {
   if (S.tgArbs) for (const r of arbs) {
     if (r.profitPct < S.tgMinProfit || !shouldAlert(alerted, r.id, r.profitPct, now)) continue;
     markAlerted(alerted, r.id, r.profitPct, now);
-    tgQueue.push([arbMessage({ ...r, risk: r.t?.sp?.risk }, { bankroll: S.bankroll, sportLabel: r.t?.sp?.label }), linkButtons(r.poly.url, r.duel.url)]);
+    tgQueue.push([arbMessage({ ...r, risk: r.t?.sp?.risk }, { bankroll: r.spent, sportLabel: r.t?.sp?.label }), linkButtons(r.poly.url, r.duel.url)]);
   }
   if (S.tgValues) for (const v of values) {
     if (v.evPct < S.tgMinEV || !shouldAlert(alerted, v.id, v.evPct, now, { stepPct: 2 })) continue;
@@ -655,7 +687,7 @@ document.addEventListener('click', e => {
   const o = e.target.closest('.calc-open');
   if (o) openCalc(o.dataset.id);
   const ja = e.target.closest('.j-arb');
-  if (ja) { const r = findRow(ja.dataset.id); if (r) journalAdd(arbEntry(r)); }
+  if (ja) { const r = findRow(ja.dataset.id); if (r?.arb) journalAdd(arbEntry(r)); }
   const jv = e.target.closest('.j-val');
   if (jv) {
     const v = [...state.tracked.values()].flatMap(t => t.values || []).find(x => x.id === jv.dataset.id);
@@ -681,7 +713,9 @@ $('#couponBody').addEventListener('click', e => {
   if (!e.target.closest('#cpJournal')) return;
   const pick = state.selId && findPick(state.selId), res = state.cpRes;
   if (!pick) return;
-  if (pick.kind === 'arb') journalAdd(res ? arbEntry(pick.r, { shares: res.shares, polyUsd: res.polyUsd, duelStake: res.duelStake, price: +$('#kPrice').value }) : arbEntry(pick.r));
+  if (pick.kind === 'arb') {
+    if (res) journalAdd(arbEntry(pick.r, { shares: res.shares, polyUsd: res.polyUsd, duelStake: res.duelStake, price: res.price ?? +$('#kPrice').value }));
+  }
   else journalAdd(res ? valueEntry(pick.r, { stake: res.stake, odds: res.odds }) : valueEntry(pick.r));
 });
 $('#couponClose').addEventListener('click', () => { state.selId = null; $('#coupon').classList.remove('open'); render(); });
@@ -742,7 +776,11 @@ $('#calcClose').addEventListener('click', () => { $('#calc').hidden = true; $('#
 ['#cPrice', '#cOdds'].forEach(s => $(s).addEventListener('input', () => { state.calcEdited = true; renderCalc(); }));
 ['#cMode', '#cAmount', '#cRound'].forEach(s => $(s).addEventListener('input', renderCalc));
 $('#cReset').addEventListener('click', () => { state.calcEdited = false; renderCalc(); });
-setInterval(() => { if (state.tracked.size) render(); }, 15000); // keep "N s ago" fresh
+setInterval(() => {
+  if (!state.tracked.size || state.busy) return;
+  if (!state.live) state.tracked.forEach(recompute);
+  render();
+}, 15000); // expire previous scans and refresh timestamps
 setInterval(() => settleJournal(), 10 * 60e3);
 fillForm();
 render();
