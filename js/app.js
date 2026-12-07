@@ -1,5 +1,5 @@
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
-import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, resultLabel, toCSV } from './journal.js';
+import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, duelResultLabel, polyResultLabel, toCSV } from './journal.js';
 import { parsePolyEvent, parseDuelEvent, duelEventStub, mergePolyGames } from './markets.js';
 import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime } from './compare.js';
 import { PolyStream } from './live.js';
@@ -626,35 +626,34 @@ function journalAdd(e) {
   saveJournal(state.journal); renderJournal();
   log(`В журнал: ${e.kind === 'arb' ? 'вилка' : 'валуйка'} — ${e.title}, ${e.label}`, 'ok');
 }
-/** Settle open entries from Polymarket's resolution (free). Runs on load, every 10 min and by the button. */
+/** Refresh the Polymarket token result without touching Duel settlement. */
 async function settleJournal(force = false) {
   if (state.settling) return;
   state.settling = true;
   let n = 0;
   try {
     for (const e of state.journal) {
-      if ((e.result && e.result !== 'half') || e.manual) continue;
+      if (!e.marketId || e.polyManual || (!force && e.polyResult != null)) continue;
       if (!force && Date.now() < e.start + 30 * 60e3) continue;
       try {
         const r = resultFromMarket(e, await polyMarket(e.marketId));
-        if (r && r !== e.result) { e.result = r; n++; }
+        if (r != null && !e.polyManual && r !== e.polyResult && state.journal.includes(e)) { e.polyResult = r; n++; }
       } catch (err) { log(`Журнал: ${e.title} — ${err.message}`, 'warn'); }
     }
   } finally { state.settling = false; }
-  if (n) { saveJournal(state.journal); log(`Журнал: рассчитано ставок — ${n}`, 'ok'); }
+  if (n) { saveJournal(state.journal); log(`Журнал: обновлено результатов Polymarket — ${n}`, 'ok'); }
   renderJournal();
   return n;
 }
 const pct = x => (x == null ? '—' : `${x >= 0 ? '+' : ''}${x.toFixed(1)}%`);
 function renderJournal() {
   const list = state.journal;
-  $('#nJournal').textContent = list.filter(e => !e.result).length || list.length;
+  $('#nJournal').textContent = list.filter(e => entryPnl(e) == null).length || list.length;
   const st = journalStats(list);
   const card = (name, s) => `<div class="jcard"><div class="sub">${name}</div><b class="${s.pnl >= 0 ? 'pos' : 'neg'}">${s.pnl >= 0 ? '+' : ''}${usd(s.pnl)}</b>
       <div class="sub">ставок ${s.count} · ждут ${s.open} · ROI ${pct(s.roi)}${s.clv != null ? ` · CLV ${pct(s.clv)}` : ''}</div></div>`;
   $('#jSummary').innerHTML = card('Вилки', st.arb) + card('Валуйки', st.value);
-  const opts = e => (e.kind === 'arb' ? ['', 'poly', 'duel', 'duel-void-poly-won', 'duel-void-poly-lost', 'void'] : ['', 'won', 'lost', 'void'])
-    .map(r => `<option value="${r}" ${(e.result || '') === r ? 'selected' : ''}>${r ? resultLabel(r) : 'ожидает'}</option>`).join('');
+
   $('#journalBody').innerHTML = list.length ? list.map(e => {
     const pnl = entryPnl(e), clv = entryClv(e);
     return `<tr>
@@ -664,7 +663,11 @@ function renderJournal() {
       <td>${e.poly ? `<span class="tag poly">PM</span>${esc(e.poly.side)} ${e.poly.price.toFixed(3)} · ${e.poly.shares.toFixed(1)} акций · ${usd(e.poly.usd)}<br>` : ''}
           <span class="tag duel">Duel</span>${esc(e.duel.label)} @${e.duel.odds} · ${usd(e.duel.stake)}
           ${e.close ? `<div class="sub">закрытие Duel @${e.close.odds}${e.close.fairP ? `, справедливо ${(1 / e.close.fairP).toFixed(2)}` : ''}</div>` : ''}</td>
-      <td><select class="j-res" data-id="${e.id}">${opts(e)}</select>${e.manual ? '<div class="sub">вручную</div>' : ''}</td>
+      <td>
+        <div class="sub">Polymarket${e.kind === 'value' ? ' (справочно)' : ''} · ${polyResultLabel(e.polyResult)}</div>
+        ${e.kind === 'arb' ? `<select class="j-poly" aria-label="Результат Polymarket" data-id="${e.id}">${['', '0', '0.5', '1', 'refund'].map(r => `<option value="${r}" ${(e.polyManual ? String(e.polyResult) : '') === r ? 'selected' : ''}>${r ? polyResultLabel(r === 'refund' ? r : +r) : 'Из Polymarket'}</option>`).join('')}</select>` : ''}
+        <select class="j-res" aria-label="Результат ставки Duel" data-id="${e.id}">${['', 'won', 'lost', 'void'].map(r => `<option value="${r}" ${(e.duelResult || '') === r ? 'selected' : ''}>Duel · ${duelResultLabel(r)}</option>`).join('')}</select>
+      </td>
       <td class="${pnl == null ? '' : pnl >= 0 ? 'pos' : 'neg'}"><b>${pnl == null ? '—' : (pnl >= 0 ? '+' : '') + usd(pnl)}</b>${clv != null ? `<div class="sub">CLV ${pct(clv)}</div>` : ''}</td>
       <td><button class="small j-del" data-id="${e.id}" title="Удалить запись">✕</button></td>
     </tr>`;
@@ -697,12 +700,19 @@ document.addEventListener('click', e => {
   if (jd && confirm('Удалить запись из журнала?')) { state.journal = state.journal.filter(x => x.id !== jd.dataset.id); saveJournal(state.journal); renderJournal(); }
 });
 document.addEventListener('change', e => {
-  const s = e.target.closest('.j-res');
+  const s = e.target.closest('.j-res, .j-poly');
   if (!s) return;
   const entry = state.journal.find(x => x.id === s.dataset.id);
   if (!entry) return;
-  entry.result = s.value || null; entry.manual = !!s.value;
+  const isPoly = s.classList.contains('j-poly');
+  if (isPoly) {
+    entry.polyManual = s.value !== '';
+    entry.polyResult = s.value === 'refund' ? 'refund' : s.value === '' ? null : +s.value;
+  } else {
+    entry.duelResult = s.value || null;
+  }
   saveJournal(state.journal); renderJournal();
+  if (isPoly && !entry.polyManual) settleJournal(true);
 });
 $('#couponBody').addEventListener('input', e => {
   if (!e.target.matches('input')) return;
@@ -741,7 +751,7 @@ $('#cJournal').addEventListener('click', () => {
   if (!base || !res) return;
   journalAdd(arbEntry(base, { shares: res.shares, polyUsd: res.polyUsd, duelStake: res.duelStake, price: +$('#cPrice').value, odds: +$('#cOdds').value }));
 });
-$('#jSettle').addEventListener('click', async () => { const n = await settleJournal(true); log(n ? `Журнал: рассчитано ${n}` : 'Журнал: новых результатов нет'); });
+$('#jSettle').addEventListener('click', async () => { const n = await settleJournal(true); log(n ? `Журнал: обновлено результатов Polymarket — ${n}` : 'Журнал: новых результатов нет'); });
 $('#jCsv').addEventListener('click', () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + toCSV(state.journal)], { type: 'text/csv;charset=utf-8' }));

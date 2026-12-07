@@ -174,12 +174,15 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
 
 /**
  * Polymarket splits one football game into several events ("…", "… - More Markets", "… - Exact Score"…).
- * Games with the same teams and start are merged; the main event (shortest slug) gives the link.
+ * Merge known soccer companion pages with the same event slug, teams and kickoff.
  */
 export function mergePolyGames(games) {
   const by = new Map();
   for (const g of games) {
-    const k = `${g.sport}|${g.teams.join('|')}|${+g.start}`;
+    const mainSlug = g.profile === 'soccer' && g.slug
+      ? g.slug.replace(/-(more-markets|exact-score|halftime-result|first-to-score|total-corners)$/, '')
+      : null;
+    const k = JSON.stringify([g.sport, g.teams, +g.start, mainSlug || g.id]);
     const cur = by.get(k);
     if (!cur) { by.set(k, { ...g, markets: new Map(g.markets) }); continue; }
     for (const [key, m] of g.markets) if (!cur.markets.has(key)) cur.markets.set(key, m);

@@ -20,7 +20,7 @@ export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extr
  * Returns { pairs:[{ poly, duel, perm, score, dtMin }], doubt:[{ poly, duel, why }], unmatched:[poly] }
  *   perm[i] = Polymarket index of Duel team i
  */
-export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes = 20 } = {}) {
+export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes = 20, exactMinutes = 30 } = {}) {
   const pairs = [], doubt = [], unmatched = [];
   const claims = new Map(); // Duel id -> every plausible confirmed claim
   for (const p of polyGames) {
@@ -38,10 +38,14 @@ export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes =
     if (!cands.length) { unmatched.push(p); continue; }
     cands.sort((a, b) => b.score - a.score || a.dtMin - b.dtMin);
     const best = cands[0];
-    const sure = best.score >= 0.98 || (best.score >= 0.85 && best.dtMin <= looseMinutes);
+    const timeLimit = best.score >= 0.98 ? exactMinutes : looseMinutes;
+    const sure = best.dtMin <= timeLimit;
     const rival = cands[1] && cands[1].score >= 0.85;
     if (!sure || rival || best.ambiguous) {
-      doubt.push({ poly: p, duel: best.duel, score: best.score, dtMin: best.dtMin, why: rival ? 'несколько похожих матчей на Duel' : best.ambiguous ? 'неоднозначный порядок команд' : 'названия совпадают не полностью' });
+      let why = 'разное время начала';
+      if (best.ambiguous) why = 'неоднозначный порядок команд';
+      if (rival) why = 'несколько похожих матчей на Duel';
+      doubt.push({ poly: p, ...best, why });
       continue;
     }
     const group = claims.get(best.duel.id) || [];

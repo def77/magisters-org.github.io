@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchGames, comparePair, isStale, polyCost } from '../js/compare.js';
-import { parseDuelEvent, parsePolyEvent } from '../js/markets.js';
+import { parseDuelEvent, parsePolyEvent, mergePolyGames } from '../js/markets.js';
 import { teamScore } from '../js/names.js';
 import { calcArb } from '../js/calc.js';
 
@@ -83,4 +83,26 @@ test('CLOB minimum size and settlement mismatch both suppress trade signals', ()
   const [risk] = comparePair(pair, quotes([0.30, 50]), { settlementRisk: 'разный порядок расчёта' }, now);
   assert.equal(risk.arb, false);
   assert.deepEqual(risk.problems, ['разный порядок расчёта']);
+});
+
+test('exact team names do not confirm a match when kickoffs are an hour apart', () => {
+  const d = { ...event('d'), start: new Date(+start + 60 * 60e3) };
+  const result = matchGames([event('p')], [d]);
+  assert.equal(result.pairs.length, 0);
+  assert.match(result.doubt[0].why, /начал/);
+});
+
+test('one close kickoff and a nearby repeat go to manual review', () => {
+  const repeated = { ...event('repeat'), start: new Date(+start + 50 * 60e3) };
+  const result = matchGames([event('p')], [event('d'), repeated]);
+  assert.equal(result.pairs.length, 0);
+  assert.equal(result.doubt.length, 1);
+});
+
+test('unrelated Polymarket pages with the same teams and kickoff stay separate', () => {
+  const a = { ...event('p1'), profile: 'soccer', sport: 'epl', slug: 'first-event', markets: new Map() };
+  const b = { ...a, id: 'p2', slug: 'other-event' };
+  const extra = { ...a, id: 'p3', slug: 'first-event-more-markets' };
+  assert.deepEqual(mergePolyGames([extra, b, a]).map(g => g.id), ['p1', 'p2']);
+  assert.equal(mergePolyGames([{ ...a, profile: 'esports' }, { ...extra, profile: 'esports' }]).length, 2);
 });
