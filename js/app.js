@@ -978,10 +978,15 @@ $('#duelLookup').addEventListener('submit', async e => {
   e.preventDefault();
   const input = $('#duelLookupId').value.trim(), out = $('#duelLookupResult');
   let id = /^\d{1,24}$/.test(input) ? input : null;
+  let discipline;
   if (!id) {
     try {
       const url = new URL(input);
-      if (url.origin === 'https://duel.com') id = url.searchParams.get('bt-path')?.match(/-(\d{1,24})\/?$/)?.[1];
+      if (url.origin === 'https://duel.com') {
+        const path = url.searchParams.get('bt-path') || '';
+        id = path.match(/-(\d{1,24})\/?$/)?.[1];
+        discipline = path.split('/').filter(Boolean)[0]?.replace(/[-_]/g, ' ');
+      }
     } catch { /* Invalid URL is reported below. */ }
   }
   if (!id) { out.textContent = 'Введите ссылку duel.com или числовой ID матча.'; return; }
@@ -990,16 +995,34 @@ $('#duelLookup').addEventListener('submit', async e => {
   button.disabled = true;
   out.textContent = 'Запрашиваю запись DuelAPI…';
   try {
-    const data = await api.event(id);
-    state.spent = api.spent;
-    renderCredits();
+    const data = await api.event(id).catch(error => {
+      if ([404, 410].includes(error.status)) return [];
+      throw error;
+    });
     const event = (Array.isArray(data) ? data : [data]).find(item => String(item?.id) === id);
-    if (!event) { out.textContent = 'DuelAPI не вернул запись с этим ID.'; return; }
-    const reason = duelScheduleSkip(event, Date.now());
-    out.textContent = `${event.home_team || '—'} — ${event.away_team || '—'} · начало ${event.commence_time ?? '—'} · статус ${event.status ?? '—'} · live ${event.live ?? '—'} · ${reason || 'прошёл прематчевый фильтр'}`;
+    const describe = row => `${row.home_team || '—'} — ${row.away_team || '—'} · начало ${row.commence_time ?? '—'} · статус ${row.status ?? '—'} · live ${row.live ?? '—'} · ${duelScheduleSkip(row, Date.now()) || 'прошёл прематчевый фильтр'}`;
+    const detail = event ? describe(event) : 'прямой запрос не вернул запись';
+    out.textContent = detail;
+    const normalize = name => String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const hint = normalize(discipline);
+    if (!hint && !event?.sport_key) return;
+    const sports = await api.sports();
+    const keys = new Set(sports.filter(s => s.key === event?.sport_key || (hint &&
+      [s.key, s.title].some(name => normalize(name) === hint))).map(s => s.key));
+    if (!keys.size) { out.textContent += ' · категория расписания не найдена'; return; }
+    const checks = await Promise.allSettled([...keys].map(async key => {
+      const list = await api.events(key);
+      const row = list.find(item => String(item?.id) === id);
+      return `расписание ${key}: ${row ? describe(row) : 'ID отсутствует, событий ' + list.length}`;
+    }));
+    out.textContent = [detail, ...checks.map(check => check.status === 'fulfilled' ? check.value : 'запрос расписания завершился ошибкой')].join(' · ');
   } catch (error) {
     out.textContent = [404, 410].includes(error.status) ? 'Запись недоступна через DuelAPI.' : `Запрос не выполнен${error.status ? ' (' + error.status + ')' : ''}.`;
-  } finally { button.disabled = false; }
+  } finally {
+    state.spent = api.spent;
+    renderCredits();
+    button.disabled = false;
+  }
 });
 $('#tgTest').addEventListener('click', async () => {
   readForm();
