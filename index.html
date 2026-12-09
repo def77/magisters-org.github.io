@@ -142,9 +142,10 @@
         </section>
 
         <section id="tab-all" class="panel hidden">
-          <p class="note">Все пары с Duel по общим рынкам, от лучшей суммы к худшей. Сумма &lt; 1 — вилка. Серым — отброшено (причина в колонке «Примечание»).</p>
+          <label><input id="lossOnly" type="checkbox"> Только минусовые сравнения</label>
+          <p class="note">Доходность рассчитана по лучшей цене. Причины, по которым сканер не подтвердил вилку, указаны в примечании.</p>
           <table class="grid">
-            <thead><tr><th>Сумма</th><th>Событие</th><th>Тип ставки</th><th>Примечание</th><th>Открыть</th></tr></thead>
+            <thead><tr><th>Доходность</th><th>Событие</th><th>Тип ставки</th><th>Примечание</th><th>Открыть</th></tr></thead>
             <tbody id="allBody"></tbody>
           </table>
         </section>

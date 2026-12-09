@@ -72,6 +72,11 @@ async function exercise() {
   $('#cpCheck').click();
   await until(() => $('#cpState').textContent.includes('Вилка исчезла'));
   check(!$('#arbBody tr[data-pick]'), 'vanished opportunity removed');
+  $('[data-tab="all"]').click();
+  $('#lossOnly').click();
+  check($('#allBody .neg'), 'a negative comparison remains visible in loss-only mode');
+  check($('#allBody').textContent.includes('до комиссий'), 'comparison shows return before fees');
+  check(messages.length === 1, 'negative comparison never sends an alert');
 }
 try {
   await exercise();

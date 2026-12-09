@@ -504,16 +504,21 @@ function render() {
     </tr>`;
   }).join('') : emptyRow(6, rows.length ? (state.q ? 'Ничего не найдено.' : `Валуек от ${S.minEV}% нет.`) : nothing);
 
-  const all = rows.filter(matchQ).sort((a, b) => a.sum - b.sum);
+  const lossOnly = $('#lossOnly').checked;
+  const all = rows.filter(r => matchQ(r) && (!lossOnly || r.sum > 1)).sort((a, b) => a.sum - b.sum);
+  const comparisonPct = value => new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2,
+    signDisplay: 'exceptZero', style: 'percent' }).format(1 / value - 1);
   $('#allBody').innerHTML = all.length ? all.map(r => `<tr class="${r.problems.length ? 'off' : ''}">
-      <td class="${r.arb ? 'sum-good' : ''}">${r.sum.toFixed(4)}</td>
+      <td><b class="${r.sum > 1 ? 'neg' : r.arb ? 'sum-good' : ''}">${r.polyLeg.feeUnknown ? '—' : comparisonPct(r.sum)}</b>
+        <div class="sub">до комиссий ${comparisonPct(r.polyLeg.price + r.qDuel)}</div>
+        <div class="sub">сумма ${r.sum.toFixed(4)}</div></td>
       <td>${gameCell(r)}</td>
       <td><div class="sub">${esc(r.label)}</div>
         <div class="legline"><span class="chip poly">${venue(r.poly)}</span>${esc(r.pSide)} <span class="odd">${r.polyLeg.price.toFixed(3)}</span></div>
         <div class="legline"><span class="chip duel">Duel</span>${esc(r.duelLeg.label)} <span class="odd">${r.duelLeg.price}</span></div></td>
-      <td class="sub">${esc(r.problems.join('; ') || (r.arb ? `вилка +${r.profitPct.toFixed(2)}%` : `маржа ${(r.sum * 100 - 100).toFixed(1)}%`))}${moveNote(r.move)}</td>
+      <td class="sub">${esc(r.problems.join(', ') || (r.arb ? `по стакану +${r.profitPct.toFixed(2)}%` : r.sum > 1 ? 'котировки дают минус' : 'в пределах порога без подтверждённой вилки'))}${moveNote(r.move)}</td>
       <td>${acts(r)}</td>
-    </tr>`).join('') : emptyRow(5, state.q && rows.length ? 'Ничего не найдено.' : 'Пока пусто.');
+    </tr>`).join('') : emptyRow(5, rows.length ? 'Нет сравнений по выбранному фильтру.' : 'Нет цен по общим рынкам. Проверьте вкладку «Матчи».');
 
   const tracked = [...state.tracked.values()].sort((a, b) => a.poly.start - b.poly.start);
   $('#pairBody').innerHTML = tracked.length ? tracked.map(t => `<tr>
@@ -944,6 +949,7 @@ $$('#sortBy button').forEach(b => b.addEventListener('click', () => {
   render();
 }));
 $('#search').addEventListener('input', e => { state.q = e.target.value.trim().toLowerCase(); render(); });
+$('#lossOnly').addEventListener('change', render);
 $('#hiddenBtn').addEventListener('click', () => { state.hidden.clear(); saveHidden(); render(); });
 $('#themeBtn').addEventListener('click', () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
