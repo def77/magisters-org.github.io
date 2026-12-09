@@ -2,9 +2,8 @@ name: Audit tests
 on:
   push:
     branches:
-      - audit/github-actions-tests-20261207
-      - audit/arb-correctness-20261207
-      - audit/background-alerts-dashboard
+      - master
+      - 'audit/**'
   pull_request:
   workflow_dispatch:
 permissions:

@@ -1,4 +1,5 @@
 import { getJSON } from './api.js';
+import { epochMs } from './books.js';
 import { marketKey, parseDate } from './markets.js';
 import { teamScore } from './names.js';
 
@@ -56,8 +57,8 @@ export function parsePredictCategory(category, sport, now = Date.now()) {
   const unit = sport.profile === 'esports' ? 'maps' : '-';
   const key = marketKey('win', 'match', unit, 0);
   return {
-    src: 'predict', id: `predict:${category.slug}`, title: category.title || teams.join(' vs '),
-    sport: sport.id, profile: sport.profile, bestOf, teams, start, tournament: '',
+    src: 'predict', id: `predict:${category.slug}`, slug: category.slug, title: category.title || teams.join(' vs '),
+    sport: sport.id, profile: sport.profile, bestOf, teams, start, tournament: sport.id === 'nba' ? 'NBA' : '',
     url: `https://predict.fun/market/${encodeURIComponent(category.slug)}`,
     markets: new Map([[key, { key, kind: 'win', scope: 'match', line: 0, unit, outs }]]),
   };
@@ -72,7 +73,7 @@ export function predictBook(book, index, decimals, receivedAt) {
   return {
     asks: levels(index === 1 ? book.asks : book.bids).sort((a, b) => a.price - b.price),
     bids: levels(index === 1 ? book.bids : book.asks).sort((a, b) => b.price - a.price),
-    receivedAt,
+    receivedAt, sourceAt: epochMs(book.updateTimestampMs),
   };
 }
 
@@ -126,6 +127,7 @@ export class PredictApi {
     return out;
   }
 
+  async category(slug) { return (await this.get(`/categories/${encodeURIComponent(slug)}`)).data; }
   async market(id) { return (await this.get(`/markets/${Number(id)}`)).data; }
 }
 

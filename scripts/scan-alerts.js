@@ -7,7 +7,9 @@ import { SPORTS } from '../js/sports.js';
 import { duelEventStub, mergePolyGames, parseDuelEvent, parsePolyEvent } from '../js/markets.js';
 import { PredictApi, PREDICT_VARIANTS, parsePredictCategory } from '../js/predict.js';
 import { matchGames, comparePair, partitionVenueClaims, toPolyFrame, isStale } from '../js/compare.js';
-import { arbMessage, drainAlerts, linkButtons, sendTelegram } from '../js/telegram.js';
+import { arbMessage, drainAlerts, linkButtons, sendTelegram, shouldAlert } from '../js/telegram.js';
+import { freshBook, bookTime } from '../js/books.js';
+import { verifyQuote, needsVerification } from '../js/verify.js';
 
 const BOOK_AGE_MS = 60_000;
 const DISCOVERY_MS = 600_000;
@@ -22,11 +24,14 @@ export function readConfig(env) {
   const enabled = new Set((env.SCAN_SPORTS || 'cs2').split(',').map(s => s.trim()));
   const sports = SPORTS.filter(s => enabled.has(s.id));
   if (sports.length !== enabled.size) throw new Error('SCAN_SPORTS contains an unknown discipline');
+  const minUsd = Number(env.SCAN_MIN_PROFIT_USD ?? 0);
+  if (!Number.isFinite(minUsd) || minUsd < 0) throw new Error('SCAN_MIN_PROFIT_USD must be a nonnegative amount');
   return {
     sports, interval: integer('SCAN_SECONDS', 120, 30, 86400) * 1000,
     maxEvents: integer('DUEL_MAX_MATCHES', 3, 1, 50), maxAgeMin: integer('DUEL_MAX_AGE_MIN', 5, 1, 60),
     horizonH: integer('SCAN_HORIZON_H', 24, 1, 72), bankroll: integer('SCAN_BANKROLL', 100, 1, 100000),
     minProfit: integer('SCAN_MIN_PROFIT_BPS', 100, 0, 10000) / 100,
+    minUsd,
     stateFile: env.SCAN_STATE_FILE || './alerts-state.json',
   };
 }
@@ -106,7 +111,7 @@ export function createScanner({ duel, predict, config, getPolyEvents = polyEvent
             if (p.poly.src === 'predict') predictLegs.push(...market.outs);
             else polyTokens.push(...market.outs.map(o => o.token));
           }
-          matched.push({ ...fresh, sp: p.sp });
+          matched.push({ ...fresh, sp: p.sp, dSport: sport });
         }
       }
     }
@@ -115,13 +120,16 @@ export function createScanner({ duel, predict, config, getPolyEvents = polyEvent
       source('Polymarket: стаканы', () => getPolyBooks(polyTokens), new Map()),
       predict && predictLegs.length ? source('Predict.fun: стаканы', () => predict.books(predictLegs), new Map()) : new Map(),
     ]);
-    const books = new Map([...polyDepth, ...predictDepth].filter(([, b]) => now() - b.receivedAt <= BOOK_AGE_MS));
+    const books = new Map([...polyDepth, ...predictDepth].filter(([token, b]) =>
+      freshBook(b, token.startsWith('predict:') ? 'predict' : 'poly', now(), BOOK_AGE_MS)));
     return matched.flatMap(pair => {
       const at = now();
       if (Math.min(pair.poly.start, pair.duel.start) <= at) return [];
       const rows = comparePair(pair, books, { ...config, settlementRisk: pair.sp.risk }, at);
       return rows.filter(r => r.arb).map(r => ({
-        ...r, sportLabel: pair.sp.label, bookAt: books.get(r.polyLeg.token)?.receivedAt,
+        ...r, sportLabel: pair.sp.label, dSport: pair.dSport, risk: pair.sp.risk,
+        bookAt: bookTime(books.get(r.polyLeg.token), r.poly.src),
+        verifyBeforeSend: needsVerification(r, books.get(r.polyLeg.token), at, BOOK_AGE_MS),
       }));
     }).sort((a, b) => b.profitUsd - a.profitUsd);
   };
@@ -144,13 +152,19 @@ async function saveHistory(path, map, now) {
   await rename(tmp, path);
 }
 
-export async function alertRows(rows, alerted, { send, persist, maxAgeMin, now = Date.now, pause = () => sleep(1100) }) {
+export async function alertRows(rows, alerted, { send, persist, verify, minUsd = 0, minProfit = 0, maxAgeMin, now = Date.now, pause = () => sleep(1100) }) {
   const queue = new Map(rows.map(row => [row.id, row]));
   await drainAlerts(queue, alerted, {
-    lookup: row => {
+    lookup: async row => {
       const at = now();
-      if (!Number.isFinite(row.bookAt) || at - row.bookAt > BOOK_AGE_MS || Math.min(row.poly.start, row.duel.start) <= at
+      if (row.profitUsd < minUsd || row.profitPct < minProfit || !shouldAlert(alerted, row.id, row.profitPct, at)
+          || !Number.isFinite(row.bookAt) || row.bookAt > at || at - row.bookAt > BOOK_AGE_MS || Math.min(row.poly.start, row.duel.start) <= at
           || isStale(row.duelLeg.updated ?? row.duel.updated, maxAgeMin, at)) return null;
+      if (row.verifyBeforeSend) {
+        const checked = await verify(row);
+        if (checked.status !== 'ready' || checked.row.profitUsd < minUsd || checked.row.profitPct < minProfit) return null;
+        return { pct: checked.row.profitPct, row: { ...checked.row, sportLabel: row.sportLabel } };
+      }
       return { pct: row.profitPct, row };
     },
     send: ({ row }) => send(
@@ -180,12 +194,20 @@ async function main() {
     const start = Date.now(), credits = duel.spent;
     try {
       const rows = await scan();
-      console.log(`${new Date().toISOString()} · вилок: ${rows.length} · кредитов Duel: ~${duel.spent - credits}`);
       if (dryRun) for (const r of rows) console.log(r.poly.title, r.label, r.profitPct.toFixed(2) + '%', r.poly.src);
       else if (!stopped && Date.now() >= telegramRetryAt) {
         try {
           await alertRows(rows, alerted, {
-            maxAgeMin: config.maxAgeMin,
+            minUsd: config.minUsd, minProfit: config.minProfit, maxAgeMin: config.maxAgeMin,
+            verify: async row => {
+              try {
+                return await verifyQuote(row, { duel, predict, sport: row.dSport,
+                  settings: { ...config, settlementRisk: row.risk }, maxBookAge: BOOK_AGE_MS });
+              } catch {
+                console.error('Не удалось перепроверить вилку');
+                return { status: 'unavailable' };
+              }
+            },
             send: (text, buttons) => sendTelegram(env.TELEGRAM_BOT_TOKEN.trim(), env.TELEGRAM_CHAT_ID.trim(), text, buttons),
             persist: (map, at) => saveHistory(path, map, at),
           });
@@ -195,6 +217,7 @@ async function main() {
           console.error('Уведомления: ошибка отправки или записи состояния');
         }
       }
+      console.log(`${new Date().toISOString()} · вилок: ${rows.length} · кредитов Duel: ~${duel.spent - credits}`);
     } catch (error) {
       if (once || [401, 402, 403].includes(error.status)) throw error;
       console.error('Сканирование не завершено' + (error.status ? ' (' + error.status + ')' : ''));

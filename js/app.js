@@ -5,7 +5,9 @@ import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entry
 import { parsePolyEvent, parseDuelEvent, duelEventStub, mergePolyGames } from './markets.js';
 import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime, partitionVenueClaims } from './compare.js';
 import { PolyStream } from './live.js';
-import { calcArb } from './calc.js';
+import { calcArb, bookResult } from './calc.js';
+import { bookTime, freshBook } from './books.js';
+import { verifyQuote, needsVerification } from './verify.js';
 import { LineLog } from './movement.js';
 import { loadAlerted, shouldAlert, drainAlerts, arbMessage, valueMessage, linkButtons, sendTelegram, findChatId } from './telegram.js';
 
@@ -14,10 +16,10 @@ const DEFAULTS = {
   extraPolyPct: 0, horizonH: 24, maxDuelEvents: 15,
   duelSec: 180, duelHotSec: 30, hotSum: 1.01, discoveryMin: 10,
   minEV: 3, maxSpread: 0.04, minDepthUsd: 20, kellyFraction: 0.25, valueBank: 1000, lagPP: 3,
-  tgToken: '', tgChat: '', tgArbs: true, tgValues: false, tgMinProfit: 0.5, tgMinEV: 5,
+  tgToken: '', tgChat: '', tgArbs: true, tgValues: false, tgMinProfit: 0.5, tgMinUsd: 0, tgMinEV: 5,
 };
 const FIELDS = ['duelKey', 'predictKey', 'bankroll', 'minProfit', 'maxProfit', 'maxAgeMin', 'extraPolyPct', 'horizonH', 'maxDuelEvents', 'duelSec', 'duelHotSec', 'hotSum', 'discoveryMin', 'minEV', 'maxSpread', 'minDepthUsd', 'kellyFraction', 'valueBank', 'lagPP',
-  'tgToken', 'tgChat', 'tgArbs', 'tgValues', 'tgMinProfit', 'tgMinEV'];
+  'tgToken', 'tgChat', 'tgArbs', 'tgValues', 'tgMinProfit', 'tgMinUsd', 'tgMinEV'];
 const LS = 'duelpoly.settings.v2';
 const BOOK_MAX_AGE_MS = 120_000;
 const CREDITS_PER_EVENT = 10; // refreshes usually ask for one or two events at a time: 10 each
@@ -352,7 +354,7 @@ function stopLive() {
 
 /* --------------------------------- render --------------------------------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const usd = x => '$' + (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(2));
+const usd = x => '$' + (Math.abs(x) >= 100 && Number.isInteger(x) ? x.toFixed(0) : x.toFixed(2));
 const when = d => d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const hm = ms => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s} с` : s < 5400 ? `${Math.round(s / 60)} мин` : `${Math.round(s / 3600)} ч`; };
@@ -456,7 +458,7 @@ function render() {
         <div class="legline"><span class="chip duel">Duel</span><span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span>
           <span class="sub">ставка ${copy(r.duelStake.toFixed(2), usd(r.duelStake))} · кэф ${quoteAge(r)}${isHot(r.t) && state.live ? ` · обновляю раз в ${S.duelHotSec} с` : ''}</span></div>${moveNote(r.move)}</td>
       <td>${r.maxBank != null ? `<b>${usd(r.maxBank)}</b><div class="sub">${r.maxShares.toFixed(0)} акций</div>${r.bankTooBig ? '<span class="tag warn">банк больше стакана</span>' : ''}` : '—'}
-        <div class="sub">${bookOf(r.polyLeg.token, now) ? 'стакан ' + ago(bookOf(r.polyLeg.token, now).receivedAt) + ' назад' : 'стакан устарел'}</div></td>
+        <div class="sub">${bookAgeLabel(r, now)}</div></td>
       <td>${acts(r, `<button class="calc-open" data-id="${esc(r.id)}" title="Калькулятор">▦</button><button class="j-arb" data-id="${esc(r.id)}" title="В журнал (суммы для банка из настроек)">＋</button>${hideBtn(r.id)}`)}</td>
     </tr>`).join('') : emptyRow(6, rows.length ? (nHidden && arbsAll.length ? 'Все вилки скрыты.' : state.q ? 'Ничего не найдено.' : 'Вилок нет. Ближайшие к вилке — во вкладке «Сравнения».') : nothing);
 
@@ -514,10 +516,51 @@ function findPick(id) {
 function bookOf(token, now = Date.now()) {
   const b = state.live ? stream.books.get(token) : null;
   const rb = state.restBooks.get(token);
-  if (b && b.receivedAt >= (rb?.receivedAt || 0) && now - b.receivedAt <= BOOK_MAX_AGE_MS) {
-    return { asks: b.askLevels(), bids: b.bidLevels(), live: true, receivedAt: b.receivedAt, minSize: b.minSize };
+  const src = token.startsWith('predict:') ? 'predict' : 'poly';
+  const restFresh = freshBook(rb, src, now, BOOK_MAX_AGE_MS);
+  if (freshBook(b, src, now, BOOK_MAX_AGE_MS) && (!restFresh || b.sourceAt > rb.sourceAt
+      || (b.sourceAt === rb.sourceAt && b.receivedAt >= rb.receivedAt))) {
+    return { asks: b.askLevels(), bids: b.bidLevels(), live: true, receivedAt: b.receivedAt, sourceAt: b.sourceAt, minSize: b.minSize };
   }
-  return rb && now - rb.receivedAt <= BOOK_MAX_AGE_MS ? { ...rb, live: false } : null;
+  return restFresh ? rb : null;
+}
+const capacity = (spent, bank, profit) => `Доступно ${usd(spent)} из ${usd(bank)} · расчётная прибыль ${signedUsd(profit)}`;
+function bookAgeLabel(row, now) {
+  const time = bookTime(bookOf(row.polyLeg.token, now), row.poly.src);
+  return Number.isFinite(time) ? 'стакан ' + ago(time) + ' назад' : 'стакан устарел';
+}
+function checkRow(row, t) {
+  return verifyQuote(row, { duel: api, predict: predictApi, sport: t.dSport, maxBookAge: BOOK_MAX_AGE_MS,
+    settings: { ...S, settlementRisk: t.sp.risk } });
+}
+async function checkCoupon() {
+  const id = state.selId;
+  const r = findRow(id) || state.cpLast;
+  const t = r && state.tracked.get(r.poly.id);
+  if (state.busy || !t || r.id !== id || t.duelStubId !== r.duel.id) return;
+  state.busy = true;
+  state.cpCheck = { id, status: 'checking' };
+  renderCoupon();
+  const token = r.polyLeg.token;
+  try {
+    const result = await checkRow(r, t);
+    state.cpCheck = { id, status: result.status };
+    if (result.pair) {
+      Object.assign(t, result.pair, { duelAt: Date.now() });
+    } else {
+      t.duel = null;
+    }
+    if (result.book) state.restBooks.set(token, result.book);
+    else { state.restBooks.delete(token); stream.books.delete(token); }
+    if (state.selId === id) { state.cpEdited = false; state.cpManual = false; }
+  } catch (error) {
+    state.cpCheck = { id, status: 'unavailable' };
+    state.restBooks.delete(token); stream.books.delete(token);
+    log(error.message, 'warn');
+  } finally {
+    state.busy = false; state.spent = api.spent;
+    watchTokens(); recompute(t); render();
+  }
 }
 const COUPON_EMPTY = '<p class="sub">Нажмите на строку вилки или валуйки — здесь появятся обе ставки и стакан биржи.</p>';
 function selectPick(id) {
@@ -529,29 +572,49 @@ function renderCoupon() {
   const box = $('#couponBody');
   if (!state.selId) { if (state.cpFor) { state.cpFor = null; box.innerHTML = COUPON_EMPTY; } return; }
   const pick = findPick(state.selId);
-  if (!pick) { const s = $('#cpState'); if (s) s.innerHTML = '<span class="tag warn">пропала из сканера — цены на момент последнего обновления</span>'; return; }
+  const checked = state.cpCheck?.id === state.selId ? state.cpCheck.status : null;
+  if (!pick) {
+    state.cpRes = null;
+    if (state.cpFor === state.selId) {
+      $('#cpState').textContent = checked === 'checking' ? 'Проверяю…' : checked === 'unavailable' ? 'Свежие данные недоступны' : 'Вилка исчезла';
+      for (const id of ['cpLegs', 'cpLadder', 'cpOut', 'cpBookHead']) $('#' + id).textContent = '';
+      $('#cpJournal').disabled = true;
+      if ($('#cpCheck')) $('#cpCheck').disabled = state.busy;
+    }
+    return;
+  }
   const { kind, r } = pick;
+  state.cpLast = r;
   if (state.cpFor !== state.selId) {
-    state.cpFor = state.selId; state.cpEdited = false;
+    state.cpFor = state.selId; state.cpEdited = false; state.cpManual = false;
     const jBtn = kind === 'arb' ? `<button class="accent" id="cpJournal">В журнал</button>` : `<button class="accent wide" id="cpJournal">В журнал</button>`;
     box.innerHTML = `
       <div class="sub">${esc([venue(r.poly), r.t?.sp?.label, tournament(r)].filter(Boolean).join(' · '))} · ${when(r.poly.start)}</div>
       <div class="cp-title">${esc(r.poly.title)}</div>
       <div class="sub">${kind === 'arb' ? 'Вилка' : 'Валуйка'} · ${esc(r.label)}</div>
-      <div id="cpState"></div>
+      ${kind === 'arb' ? '<button class="accent cp-check" id="cpCheck">Проверить сейчас</button>' : ''}
+      <div id="cpState" aria-live="polite"></div>
       <div id="cpLegs" class="cp-legs"></div>
       <div id="cpBookHead" class="sub"></div>
       <table class="ladder"><thead><tr><th>Цена</th><th>КФ</th><th>$</th></tr></thead><tbody id="cpLadder"></tbody></table>
+      ${kind === 'arb' ? '<label>Расчёт <select id="kSource"><option value="book">По стакану</option><option value="manual">Что, если</option></select></label>' : ''}
       <div class="cp-in">${kind === 'arb'
-        ? '<label>Цена акции<input id="kPrice" type="number" step="0.001" min="0" max="1"></label><label>Сумма на площадке, $<input id="kUsd" type="number" min="1" step="1"></label>'
+        ? '<label>Цена акции<input id="kPrice" type="number" step="0.001" min="0" max="1"></label><label>Сумма на площадке, $<input id="kUsd" type="number" min="0.01" step="0.01"></label>'
         : '<label>Кэф Duel<input id="kOdds" type="number" step="0.01" min="1"></label><label>Ставка, $<input id="kUsd" type="number" min="1" step="1"></label>'}</div>
       <div id="cpOut" class="cp-out"></div>
       <div class="cp-go"><a class="btn-pm" href="${esc(r.poly.url)}" target="_blank" rel="noopener">${venue(r.poly)} ↗</a><a class="btn-duel" href="${esc(r.duel.url)}" target="duel" rel="noopener">Duel ↗</a>
         ${kind === 'arb' ? `<button class="calc-open" data-id="${esc(r.id)}">▦ Калькулятор</button>` : ''}${jBtn}</div>`;
   }
-  $('#cpState').innerHTML = kind === 'arb' && !r.arb ? '<span class="tag warn">сейчас не вилка</span>' : kind === 'value' && !r.value ? '<span class="tag warn">сейчас не валуйка</span>' : '';
+  if (kind === 'arb') {
+    $('#kSource').value = state.cpManual ? 'manual' : 'book';
+    $('#kPrice').readOnly = !state.cpManual;
+    $('#cpCheck').disabled = state.busy;
+    $('#cpState').textContent = checked === 'checking' ? 'Проверяю…' : r.arb ? capacity(r.spent, S.bankroll, r.profitUsd)
+      : checked === 'unavailable' ? 'Свежие данные недоступны' : 'Вилка исчезла';
+  } else $('#cpState').textContent = r.value ? '' : 'Сейчас не валуйка';
+  $('#cpJournal').disabled = false;
   if (!state.cpEdited) {
-    if (kind === 'arb') { $('#kPrice').value = r.polyLeg.price; $('#kUsd').value = r.polyUsd?.toFixed(2) ?? ''; }
+    if (kind === 'arb') { $('#kPrice').value = state.cpManual ? r.polyLeg.price : r.averagePrice ?? r.polyLeg.price; $('#kUsd').value = r.polyUsd?.toFixed(2) ?? ''; }
     else { $('#kOdds').value = r.duelLeg.price; $('#kUsd').value = Math.max(1, Math.round(r.stake)); }
   }
   const token = kind === 'arb' ? r.polyLeg.token : r.market.outs[r.i].token;
@@ -562,7 +625,7 @@ function renderCoupon() {
     : `<div class="cp-leg"><span class="chip duel">Duel</span> <span class="side-name">${esc(r.duelLeg.label)}</span><span class="odd">${r.duelLeg.price}</span><div class="sub">EV +${r.evPct.toFixed(1)}% · кэф получен ${ago(r.t.duelAt)} назад</div></div>
        <div class="cp-leg"><span class="chip poly">Справедливо</span> <span class="side-name">${esc(r.side)}</span><span class="odd">${r.fairOdds.toFixed(2)}</span><div class="sub">вероятность ${(r.p * 100).toFixed(1)}% по середине стакана</div></div>`;
   const book = bookOf(token);
-  $('#cpBookHead').innerHTML = `Стакан ${venue(r.poly)} · ${esc(polySide)} · ${book?.live ? '<span class="pos">онлайн</span>' : 'на момент скана'}`;
+  $('#cpBookHead').textContent = book ? `Стакан ${venue(r.poly)} · ${polySide} · получен ${ago(book.receivedAt)} назад · ${book.sourceAt ? 'обновлён биржей ' + ago(book.sourceAt) + ' назад' : 'время биржи неизвестно'}` : 'Свежий стакан недоступен';
   if (book && (book.asks.length || book.bids.length)) {
     const asks = book.asks.slice(0, 6).reverse(), bids = book.bids.slice(0, 6);
     const max = Math.max(...[...asks, ...bids].map(l => l.price * l.size), 1);
@@ -577,15 +640,17 @@ function renderCoupon() {
 function fillCouponOut(kind, r) {
   const out = $('#cpOut');
   if (kind === 'arb') {
-    const res = state.cpRes = !state.cpEdited && r.arb ? {
-      shares: r.polyShares, grossShares: r.grossShares, polyUsd: r.polyUsd, duelStake: r.duelStake, feeUsd: r.feeUsd,
-      total: r.spent, worst: r.profitUsd, worstPct: r.profitPct, price: r.averagePrice,
-    } : state.cpEdited && calcArb({ price: +$('#kPrice').value, fee: r.polyLeg.fee, extraPct: S.extraPolyPct, odds: r.duelLeg.price, mode: 'poly', amount: +$('#kUsd').value });
+    const amount = +$('#kUsd').value;
+    const res = state.cpRes = state.cpManual
+      ? calcArb({ price: +$('#kPrice').value, fee: r.polyLeg.fee, extraPct: S.extraPolyPct, odds: r.duelLeg.price, mode: 'poly', amount })
+      : state.cpEdited ? calculateBook(r, amount, 'poly', 0) : bookResult(r);
+    if (!state.cpManual && res) $('#kPrice').value = Number(res.price.toFixed(5));
+    $('#cpJournal').disabled = !res;
     out.innerHTML = res ? `${r.poly.src === 'predict' ? `<span>Акций в заявке</span><span>${res.grossShares.toFixed(2)}</span>` : ''}<span>${r.poly.src === 'predict' ? 'Акций после комиссии' : 'Контрактов'}</span><span>${copy(res.shares.toFixed(2), `<b>${res.shares.toFixed(2)}</b>`)}</span>
       <span>Ставка Duel</span><span>${copy(res.duelStake.toFixed(2), `<b>${usd(res.duelStake)}</b>`)} @${r.duelLeg.price}</span>
       <span>Комиссия ${venue(r.poly)}</span><span>${usd(res.feeUsd)}</span>
       <span>Итого</span><span><b>${usd(res.total)}</b></span>
-      <span>Профит</span><span class="${res.worst >= 0 ? 'pos' : 'neg'}"><b>${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b></span>${state.cpEdited ? '<span>Расчёт по одной цене, без учёта стакана</span><span></span>' : ''}` : '<span>Нет доступного расчёта по стакану</span><span></span>';
+      <span>${state.cpManual ? 'Прибыль по введённой цене' : 'Прибыль по стакану'}</span><span class="${res.worst >= 0 ? 'pos' : 'neg'}"><b>${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b></span>` : '<span>Нет доступного расчёта</span><span></span>';
   } else {
     const odds = +$('#kOdds').value, stake = +$('#kUsd').value;
     state.cpRes = odds > 1 && stake > 0 ? { odds, stake } : null;
@@ -597,9 +662,17 @@ function fillCouponOut(kind, r) {
 
 /* ------------------------------- calculator ------------------------------- */
 function findRow(id) { return allRows().find(r => r.id === id); }
+function calculateBook(r, amount, mode, roundDuel) {
+  const now = Date.now();
+  if (!r || !Number.isFinite(amount) || amount <= 0 || Math.min(r.poly.start, r.duel.start) <= now) return null;
+  const rows = comparePair(r.t, booksFor(r.t, now), { ...S, bankroll: amount, budgetMode: mode,
+    roundDuel, settlementRisk: r.t.sp.risk }, now);
+  return bookResult(rows.find(row => row.id === r.id));
+}
 function openCalc(id) {
   const r = findRow(id); if (!r) return;
   state.calcId = id; state.calcEdited = false;
+  $('#cSource').value = 'book';
   $('#calc').hidden = false; $('#calcBtn').classList.add('on');
   $('#cMode').value = 'bank'; $('#cAmount').value = S.bankroll; $('#cRound').value = '0';
   $('#cPrice').value = r.polyLeg.price; $('#cOdds').value = r.duelLeg.price;
@@ -612,6 +685,8 @@ function renderCalc() {
   const base = r || state.calcLast;
   $('#cEmpty').hidden = !!base; $('#cBody').hidden = !base;
   if (!base) { $('#cTitle').textContent = ''; return; }
+  const manual = $('#cSource').value === 'manual';
+  $('#cPrice').readOnly = $('#cOdds').readOnly = !manual;
   if (r && !state.calcEdited) { $('#cPrice').value = r.polyLeg.price; $('#cOdds').value = r.duelLeg.price; }
   state.calcLast = base;
   $('#cTitle').textContent = `${base.poly.title} — ${base.label}`;
@@ -620,44 +695,66 @@ function renderCalc() {
   $('#cSides').innerHTML = !r ? '<span class="tag warn">матч пропал из сканера</span>' : !r.arb ? '<span class="tag warn">сейчас не вилка</span>' : '';
   $('#cGo').innerHTML = openBtns(base);
   const odds = +$('#cOdds').value;
-  const res = state.calcRes = calcArb({
+  const mode = $('#cMode').value, amount = +$('#cAmount').value, roundDuel = +$('#cRound').value;
+  let res = null;
+  if (manual) res = calcArb({
     price: +$('#cPrice').value, fee: base.polyLeg.fee, extraPct: S.extraPolyPct, odds,
-    mode: $('#cMode').value, amount: +$('#cAmount').value, roundDuel: +$('#cRound').value,
+    mode, amount, roundDuel,
   });
+  else {
+    res = calculateBook(r, amount, mode, roundDuel);
+    if (res) $('#cPrice').value = Number(res.price.toFixed(5));
+  }
+  state.calcRes = res;
+  $('#cJournal').disabled = !res;
   const win = x => `если зайдёт: <b class="${x >= 0 ? 'pos' : 'neg'}">${signedUsd(x)}</b>`;
   $('#cPolyOut').innerHTML = res ? `купить ${copy(res.shares.toFixed(2), `<b>${res.shares.toFixed(2)}</b> акций`)} ${base.poly.src === 'predict' ? `после комиссии (${res.grossShares.toFixed(2)} в заявке)` : ''} за ${copy(res.polyUsd.toFixed(2), `<b>${usd(res.polyUsd)}</b>`)} <span class="sub">(комиссия ${usd(res.feeUsd)})</span> · ${win(res.winPoly)}` : '';
   $('#cDuelOut').innerHTML = res ? `поставить ${copy(res.duelStake.toFixed(2), `<b>${usd(res.duelStake)}</b>`)} по ${odds.toFixed(2)} · ${win(res.winDuel)}` : '';
-  $('#cOut').innerHTML = res ? `По введённой цене · Итого <b>${usd(res.total)}</b> · Профит <b class="${res.worst >= 0 ? 'pos' : 'neg'}">${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)</b>` : '<span class="neg">Проверьте цену (0–1) и кэф (&gt; 1)</span>';
+  $('#cOut').textContent = manual
+    ? res ? `Что, если · итого ${usd(res.total)} · прибыль ${signedUsd(res.worst)} (${res.worstPct.toFixed(2)}%)` : 'Проверьте сумму, цену и кэф'
+    : res ? (mode === 'bank' ? capacity(res.total, amount, res.worst) : `По стакану · итого ${usd(res.total)} · прибыль ${signedUsd(res.worst)}`)
+      : 'Нет доступной вилки для выбранной суммы';
 }
 
 /* -------------------------------- Telegram -------------------------------- */
 const alerted = loadAlerted();
 const tgQueue = new Map();
+const verifyRetry = new Map();
 let tgBusy = false, tgRetryAt = 0;
 function notify(arbs, values) {
   if (state.busy || !S.tgToken || !S.tgChat) return;
   const now = Date.now();
   if (now < tgRetryAt) return;
+  for (const [id, until] of verifyRetry) if (now >= until) verifyRetry.delete(id);
   const enqueue = (rows, kind, field, minimum, options) => {
     for (const row of rows) {
-      if (row[field] >= minimum && shouldAlert(alerted, row.id, row[field], now, options) && !tgQueue.has(row.id)) {
+      if (row[field] >= minimum && !verifyRetry.has(row.id) && shouldAlert(alerted, row.id, row[field], now, options) && !tgQueue.has(row.id)) {
         tgQueue.set(row.id, { id: row.id, polyId: row.poly.id, kind, options });
       }
     }
   };
-  if (S.tgArbs) enqueue(arbs, 'arb', 'profitPct', S.tgMinProfit);
+  if (S.tgArbs) enqueue(arbs.filter(r => r.profitUsd >= S.tgMinUsd), 'arb', 'profitPct', S.tgMinProfit);
   if (S.tgValues) enqueue(values, 'value', 'evPct', S.tgMinEV, { stepPct: 2 });
   if (tgQueue.size) drainTelegram();
 }
 
-function currentAlert(request) {
+async function currentAlert(request) {
   const t = state.tracked.get(request.polyId), now = Date.now();
   if (state.busy || !S.tgToken || !S.tgChat || !t?.duel || Math.min(t.poly.start, t.duel.start) <= now) return null;
   const pair = { poly: t.poly, duel: t.duel, perm: t.perm, score: t.score };
   const books = booksFor(t, now), sportLabel = t.sp.label;
   if (request.kind === 'arb' && S.tgArbs) {
-    const row = comparePair(pair, books, { ...S, settlementRisk: t.sp.risk }, now).find(r => r.id === request.id);
-    if (!row?.arb || row.profitPct < S.tgMinProfit) return null;
+    let row = comparePair(pair, books, { ...S, settlementRisk: t.sp.risk }, now).find(r => r.id === request.id);
+    if (!row?.arb || row.profitPct < S.tgMinProfit || row.profitUsd < S.tgMinUsd) return null;
+    if (needsVerification(row, books.get(row.polyLeg.token), now, BOOK_MAX_AGE_MS)) {
+      verifyRetry.set(row.id, now + 30_000);
+      let result;
+      try { result = await checkRow(row, t); }
+      catch (error) { log(`Проверка вилки: ${error.message}`, 'warn'); return null; }
+      if (result.status !== 'ready' || state.tracked.get(request.polyId) !== t || !S.tgArbs || !S.tgToken || !S.tgChat) return null;
+      row = result.row;
+      if (row.profitPct < Math.max(S.tgMinProfit, S.minProfit) || row.profitUsd < S.tgMinUsd) return null;
+    }
     return {
       pct: row.profitPct, text: arbMessage(row, { bankroll: row.spent, sportLabel }),
       buttons: linkButtons(row.poly.url, row.duel.url),
@@ -793,7 +890,13 @@ $('#couponBody').addEventListener('input', e => {
   const pick = state.selId && findPick(state.selId);
   if (pick) { state.cpEdited = true; fillCouponOut(pick.kind, pick.r); }
 });
+$('#couponBody').addEventListener('change', e => {
+  if (e.target.id !== 'kSource') return;
+  state.cpManual = e.target.value === 'manual'; state.cpEdited = false;
+  renderCoupon();
+});
 $('#couponBody').addEventListener('click', e => {
+  if (e.target.closest('#cpCheck')) return checkCoupon();
   if (!e.target.closest('#cpJournal')) return;
   const pick = state.selId && findPick(state.selId), res = state.cpRes;
   if (!pick) return;
@@ -823,7 +926,7 @@ $('#themeBtn').addEventListener('click', () => {
 $('#cJournal').addEventListener('click', () => {
   const base = state.calcLast, res = state.calcRes;
   if (!base || !res) return;
-  journalAdd(arbEntry(base, { shares: res.shares, polyUsd: res.polyUsd, duelStake: res.duelStake, price: +$('#cPrice').value, odds: +$('#cOdds').value }));
+  journalAdd(arbEntry(base, { shares: res.shares, polyUsd: res.polyUsd, duelStake: res.duelStake, price: res.price ?? +$('#cPrice').value, odds: +$('#cOdds').value }));
 });
 $('#jSettle').addEventListener('click', async () => { const n = await settleJournal(true); log(n ? `Журнал: обновлено выплат — ${n}` : 'Журнал: новых результатов нет'); });
 $('#jCsv').addEventListener('click', () => {
@@ -860,7 +963,8 @@ $('#liveBtn').addEventListener('click', () => (state.live ? stopLive() : startLi
 $('#calcClose').addEventListener('click', () => { $('#calc').hidden = true; $('#calcBtn').classList.remove('on'); });
 ['#cPrice', '#cOdds'].forEach(s => $(s).addEventListener('input', () => { state.calcEdited = true; renderCalc(); }));
 ['#cMode', '#cAmount', '#cRound'].forEach(s => $(s).addEventListener('input', renderCalc));
-$('#cReset').addEventListener('click', () => { state.calcEdited = false; renderCalc(); });
+$('#cSource').addEventListener('change', () => { state.calcEdited = false; renderCalc(); });
+$('#cReset').addEventListener('click', () => { $('#cSource').value = 'book'; state.calcEdited = false; renderCalc(); });
 setInterval(() => {
   if (!state.tracked.size || state.busy) return;
   if (!state.live) state.tracked.forEach(recompute);

@@ -66,7 +66,7 @@ export const linkButtons = (polyUrl, duelUrl) => ({ inline_keyboard: [[{ text: p
 export async function drainAlerts(pending, alerted, { lookup, send, pause, persist = saveAlerted, now = Date.now }) {
   for (const [id, request] of pending) {
     try {
-      const current = lookup(request);
+      const current = await lookup(request);
       if (!current || !shouldAlert(alerted, id, current.pct, now(), request.options)) continue;
       await send(current);
       markAlerted(alerted, id, current.pct, now());
