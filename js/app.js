@@ -109,7 +109,7 @@ async function discover() {
   let polyAvailable = 0, polyErrors = 0;
   const duelLists = new Map(); // one Duel events list per Duel sport (several football leagues share it)
   for (const sp of active) {
-    const dSport = duelSportFor(duelSports, sp);
+    let dSport = duelSportFor(duelSports, sp);
     let poly = [], received = 0;
     try {
       const events = await polyEvents(sp.series);
@@ -122,10 +122,18 @@ async function discover() {
     log(`${sp.label} · Polymarket: получено ${received}, подходят ${poly.length} · Predict.fun: подходят ${predict.length}`);
     if (!poly.length && !predict.length) continue;
     if (!dSport) { log(`${sp.label} · категория DuelAPI не найдена`, 'warn'); alone.push(...poly, ...predict); continue; }
-    if (!duelLists.has(dSport.key)) duelLists.set(dSport.key, await api.events(dSport.key));
-    const evs = duelLists.get(dSport.key);
+    let evs, stubs;
+    const alternatives = duelSports.filter(s => s.key !== dSport.key && s.events > 0 && sp.duel.test(s.title || ''));
+    for (const candidate of [dSport, ...alternatives]) {
+      if (!duelLists.has(candidate.key)) duelLists.set(candidate.key, await api.events(candidate.key));
+      evs = duelLists.get(candidate.key);
+      const eligible = evs.map(e => duelEventStub(e)).filter(Boolean);
+      stubs = eligible.filter(e => e.start <= horizon + 3 * 3600e3);
+      dSport = candidate;
+      log(`${sp.label} · DuelAPI [${candidate.key}]: в расписании ${evs.length}, прошли фильтры ${eligible.length}, в окне поиска ${stubs.length}`);
+      if (stubs.length) break;
+    }
     state.eventOrder.set(dSport.key, evs.map(e => String(e.id)));
-    const stubs = evs.map(e => duelEventStub(e)).filter(e => e && e.start <= horizon + 3 * 3600e3);
     for (const events of [poly, predict]) {
       if (!events.length) continue;
       const { pairs, doubt: d, unmatched } = matchGames(events, stubs);
