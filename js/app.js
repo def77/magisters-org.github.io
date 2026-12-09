@@ -110,15 +110,18 @@ async function discover() {
   const duelLists = new Map(); // one Duel events list per Duel sport (several football leagues share it)
   for (const sp of active) {
     const dSport = duelSportFor(duelSports, sp);
-    let poly = [];
+    let poly = [], received = 0;
     try {
-      poly = mergePolyGames((await polyEvents(sp.series)).map(e => parsePolyEvent(e, sp)).filter(g => !g.skip && g.markets.size && g.start <= horizon));
+      const events = await polyEvents(sp.series);
+      received = events.length;
+      poly = mergePolyGames(events.map(e => parsePolyEvent(e, sp)).filter(g => !g.skip && g.markets.size && g.start <= horizon));
       polyAvailable++;
     } catch (e) { polyErrors++; log(`Polymarket ${sp.label}: ${e.message}`, 'error'); }
     const predict = [...new Map(predictCategories.map(c => parsePredictCategory(c, sp))
       .filter(g => g && g.start <= horizon).map(g => [g.id, g])).values()];
+    log(`${sp.label} · Polymarket: получено ${received}, подходят ${poly.length} · Predict.fun: подходят ${predict.length}`);
     if (!poly.length && !predict.length) continue;
-    if (!dSport) { alone.push(...poly, ...predict); continue; }
+    if (!dSport) { log(`${sp.label} · категория DuelAPI не найдена`, 'warn'); alone.push(...poly, ...predict); continue; }
     if (!duelLists.has(dSport.key)) duelLists.set(dSport.key, await api.events(dSport.key));
     const evs = duelLists.get(dSport.key);
     state.eventOrder.set(dSport.key, evs.map(e => String(e.id)));
@@ -128,7 +131,7 @@ async function discover() {
       const { pairs, doubt: d, unmatched } = matchGames(events, stubs);
       doubt.push(...d); alone.push(...unmatched);
       for (const match of pairs) found.set(match.poly.id, { ...match, sp, dSport: dSport.key });
-      log(`${venue(events[0])} ${sp.label}: событий ${events.length}, Duel ${stubs.length}, пар ${pairs.length}`);
+      log(`${venue(events[0])} ${sp.label} · DuelAPI: получено ${evs.length}, подходят ${stubs.length} · пар ${pairs.length}, под вопросом ${d.length}, без пары ${unmatched.length}`);
     }
   }
   state.sources.poly = { status: polyErrors ? (polyAvailable ? 'partial' : 'error') : polyAvailable ? 'ok' : 'idle', at: Date.now() };
@@ -298,7 +301,14 @@ async function fullScan() {
     state.tracked.forEach(recompute);
     const arbs = allRows().filter(isArb).length;
     state.scanResult = 'done';
-    log(`Готово: пар ${state.tracked.size}, вилок ${arbs}. Потрачено за сессию ~${state.spent} кр.`, arbs ? 'ok' : '');
+    const fixtures = new Set(), quoted = new Set(), limited = new Set();
+    for (const t of state.tracked.values()) {
+      const id = JSON.stringify([t.dSport, t.duelStubId]);
+      fixtures.add(id);
+      if (t.duel) quoted.add(id);
+      if (t.skipped) limited.add(id);
+    }
+    log(`Матчи Duel: сопоставлено ${fixtures.size}, коэффициенты загружены у ${quoted.size}, вне лимита ${limited.size}. Вилок ${arbs}. Потрачено за сессию ~${state.spent} кр.`, arbs ? 'ok' : '');
     setStatus(`${state.live ? 'Реал-тайм' : 'Обновлено'} ${new Date().toLocaleTimeString()} · вилок ${arbs}`, 'ok');
     updateCredits();
   } catch (e) {
