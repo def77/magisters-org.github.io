@@ -3,7 +3,7 @@ import { PredictApi, PREDICT_VARIANTS, parsePredictCategory, predictResult } fro
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
 import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, duelResultLabel, polyResultLabel, toCSV } from './journal.js';
 import { parsePolyEvent, parseDuelEvent, duelEventStub, duelScheduleSkip, mergePolyGames } from './markets.js';
-import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime, partitionVenueClaims } from './compare.js';
+import { MATCH_MAX_HOURS, matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime, partitionVenueClaims } from './compare.js';
 import { PolyStream } from './live.js';
 import { calcArb, bookResult } from './calc.js';
 import { bookTime, freshBook } from './books.js';
@@ -13,7 +13,7 @@ import { loadAlerted, shouldAlert, drainAlerts, arbMessage, valueMessage, linkBu
 
 const DEFAULTS = {
   duelKey: '', predictKey: '', sports: SPORTS.filter(s => s.profile === 'esports' || ['epl', 'ucl', 'nba', 'nhl', 'atp'].includes(s.id)).map(s => s.id), bankroll: 100, minProfit: 0, maxProfit: 8, maxAgeMin: 10,
-  extraPolyPct: 0, horizonH: 24, maxDuelEvents: 15,
+  extraPolyPct: 0, horizonH: 48, maxDuelEvents: 15,
   duelSec: 180, duelHotSec: 30, hotSum: 1.01, discoveryMin: 10,
   minEV: 3, maxSpread: 0.04, minDepthUsd: 20, kellyFraction: 0.25, valueBank: 1000, lagPP: 3,
   tgToken: '', tgChat: '', tgArbs: true, tgValues: false, tgMinProfit: 0.5, tgMinUsd: 0, tgMinEV: 5,
@@ -40,7 +40,13 @@ const stream = new PolyStream({
   onStatus: s => { $('#wsState').textContent = s === 'on' ? 'Polymarket: онлайн' : 'Polymarket: переподключение…'; $('#wsState').className = 'pill ' + (s === 'on' ? 'ok' : 'warn'); },
 });
 
-function load() { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } }
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS) || '{}');
+    if (!saved.widerHorizon && saved.horizonH === 24) saved.horizonH = DEFAULTS.horizonH;
+    return { ...saved, widerHorizon: true };
+  } catch { return {}; }
+}
 function save() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch {} }
 
 // The old PolyArb page installed a service worker: remove it so this page is always fresh.
@@ -136,7 +142,7 @@ async function discover() {
           rejected.set(reason, (rejected.get(reason) || 0) + 1);
         }
       }
-      stubs = eligible.filter(e => e.start <= horizon + 3 * 3600e3);
+      stubs = eligible.filter(e => e.start <= horizon + MATCH_MAX_HOURS * 3600e3);
       dSport = candidate;
       log(`${sp.label} · DuelAPI [${candidate.key}]: в расписании ${evs.length}, прошли фильтры ${eligible.length}, в окне поиска ${stubs.length}`);
       if (rejected.size) log(`${sp.label} · отсеяно: ${[...rejected].map(([reason, count]) => `${reason} — ${count}`).join(', ')}`);

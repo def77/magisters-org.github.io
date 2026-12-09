@@ -29,7 +29,7 @@ export function readConfig(env) {
   return {
     sports, interval: integer('SCAN_SECONDS', 120, 30, 86400) * 1000,
     maxEvents: integer('DUEL_MAX_MATCHES', 3, 1, 50), maxAgeMin: integer('DUEL_MAX_AGE_MIN', 5, 1, 60),
-    horizonH: integer('SCAN_HORIZON_H', 24, 1, 72), bankroll: integer('SCAN_BANKROLL', 100, 1, 100000),
+    horizonH: integer('SCAN_HORIZON_H', 48, 1, 72), bankroll: integer('SCAN_BANKROLL', 100, 1, 100000),
     minProfit: integer('SCAN_MIN_PROFIT_BPS', 100, 0, 10000) / 100,
     minUsd,
     stateFile: env.SCAN_STATE_FILE || './alerts-state.json',

@@ -106,11 +106,12 @@ test('one close kickoff and a nearby repeat go to manual review', () => {
   assert.equal(result.doubt.length, 1);
 });
 
-test('original search accepts partial names only within 20 minutes', () => {
+test('expanded search accepts partial names within one hour', () => {
   const p = { ...event('p', ['Aurora', 'Bravo']), tournament: 'League A' };
   const d = { ...event('d', ['Aurora International', 'Bravo']), tournament: 'League B' };
   assert.equal(matchGames([p], [d]).pairs.length, 1);
-  assert.equal(matchGames([p], [{ ...d, start: new Date(+start + 21 * 60e3) }]).doubt.length, 1);
+  assert.equal(matchGames([p], [{ ...d, start: new Date(+start + 60 * 60e3) }]).pairs.length, 1);
+  assert.equal(matchGames([p], [{ ...d, start: new Date(+start + 61 * 60e3) }]).doubt.length, 1);
 });
 
 test('unrelated Polymarket pages with the same teams and kickoff stay separate', () => {
