@@ -1,4 +1,4 @@
-import { SPORTS } from './sports.js';
+import { SPORTS, duelSportFor } from './sports.js';
 import { PredictApi, PREDICT_VARIANTS, parsePredictCategory, predictResult } from './predict.js';
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
 import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, duelResultLabel, polyResultLabel, toCSV } from './journal.js';
@@ -109,7 +109,7 @@ async function discover() {
   let polyAvailable = 0, polyErrors = 0;
   const duelLists = new Map(); // one Duel events list per Duel sport (several football leagues share it)
   for (const sp of active) {
-    const dSport = duelSports.find(x => sp.duel.test(x.title || ''));
+    const dSport = duelSportFor(duelSports, sp);
     let poly = [];
     try {
       poly = mergePolyGames((await polyEvents(sp.series)).map(e => parsePolyEvent(e, sp)).filter(g => !g.skip && g.markets.size && g.start <= horizon));
@@ -118,7 +118,7 @@ async function discover() {
     const predict = [...new Map(predictCategories.map(c => parsePredictCategory(c, sp))
       .filter(g => g && g.start <= horizon).map(g => [g.id, g])).values()];
     if (!poly.length && !predict.length) continue;
-    if (!dSport || !dSport.events) { alone.push(...poly, ...predict); continue; }
+    if (!dSport) { alone.push(...poly, ...predict); continue; }
     if (!duelLists.has(dSport.key)) duelLists.set(dSport.key, await api.events(dSport.key));
     const evs = duelLists.get(dSport.key);
     state.eventOrder.set(dSport.key, evs.map(e => String(e.id)));

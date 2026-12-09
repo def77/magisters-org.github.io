@@ -53,6 +53,28 @@ test('one venue outage leaves the other venue available', async () => {
   assert.deepEqual((await scanner()).map(r => r.poly.src), ['predict']);
 });
 
+test('Magic vs 33 Team uses the CS2 feed even without an event count', async () => {
+  const game = { ...fixture, id: '2742218521990696971', home_team: 'Magic', away_team: '33 Team' };
+  const { scanner } = setup({
+    predict: null,
+    duel: {
+      sports: async () => [{ key: 'other', title: 'Counter-Strike', events: 3 }, { key: 'cs2', title: 'Counter-Strike 2' }],
+      events: async key => { assert.equal(key, 'cs2'); return [game]; },
+      oddsFor: async (key, ids) => {
+        assert.deepEqual([key, ids], ['cs2', [game.id]]);
+        const [book] = odds.bookmakers;
+        return [{ ...game, bookmakers: [{ ...book, markets: [{ key: 'm_186',
+          outcomes: [{ name: 'Magic', price: 1.5 }, { name: '33 Team', price: 2 }] }] }] }];
+      },
+    },
+    getPolyEvents: async () => [{ ...event, slug: 'cs2-mgc-331-2026-12-09', title: 'magic vs 33 (BO3)',
+      markets: [{ ...event.markets[0], outcomes: ['magic', '33'] }] }],
+  });
+  const [row] = await scanner();
+  assert.equal(row.duel.id, game.id);
+  assert.equal(row.duelLeg.label, '33 Team');
+});
+
 test('background sends only current alerts and awaits persistent deduplication', async () => {
   const { scanner } = setup();
   const rows = await scanner(), alerted = new Map(), sent = [], saved = [];

@@ -33,3 +33,12 @@ export const SPORTS = [
   { id: 'wta', label: 'Теннис: WTA', series: 10366, duel: /^tennis$/i, profile: 'tennis', risk: 'Теннис: если игрок снимется, Polymarket засчитает победу сопернику, а Duel может вернуть ставку — вилка станет односторонней' },
 ];
 SPORTS.forEach(sp => { sp.profile ||= 'esports'; });
+
+export function duelSportFor(sports, discipline) {
+  const candidates = sports.filter(sport => discipline.duel.test(sport.title || ''));
+  if (discipline.id === 'cs2') {
+    const cs2 = candidates.find(sport => /^counter-strike\s*2\b/i.test(sport.title));
+    if (cs2) return cs2;
+  }
+  return candidates.find(sport => sport.events > 0) ?? candidates[0];
+}

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DuelApi, polyBooks, polyEvents } from '../js/api.js';
-import { SPORTS } from '../js/sports.js';
+import { SPORTS, duelSportFor } from '../js/sports.js';
 import { duelEventStub, mergePolyGames, parseDuelEvent, parsePolyEvent } from '../js/markets.js';
 import { PredictApi, PREDICT_VARIANTS, parsePredictCategory } from '../js/predict.js';
 import { matchGames, comparePair, partitionVenueClaims, toPolyFrame, isStale } from '../js/compare.js';
@@ -63,8 +63,8 @@ export function createScanner({ duel, predict, config, getPolyEvents = polyEvent
       ? await source('Predict.fun: события', () => predict.categories(variants), []) : [];
     const pairs = [];
     for (const sp of config.sports) {
-      const sport = duelSports.find(s => sp.duel.test(s.title || ''));
-      if (!sport?.events) continue;
+      const sport = duelSportFor(duelSports, sp);
+      if (!sport) continue;
       const gamma = await source('Polymarket: ' + sp.label, () => getPolyEvents(sp.series), []);
       const polyGames = mergePolyGames(gamma.map(e => parsePolyEvent(e, sp, started))
         .filter(g => !g.skip && g.markets.size && +g.start <= horizon));
