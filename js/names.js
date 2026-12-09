@@ -22,7 +22,9 @@ const ALIASES = {
   'big': 'big', 'ence': 'ence', 'ef': 'eternal fire', 'gl': 'gamerlegion', 'ihc': 'ihc',
 };
 
-export function tokens(name) {
+const DOTA_ALIASES = { ty: 'yandex', konca: 'do konca' };
+
+export function tokens(name, sport) {
   const s = String(name || '')
     .normalize('NFD').replace(/\p{M}/gu, '')
     .toLowerCase()
@@ -32,7 +34,8 @@ export function tokens(name) {
     .trim();
   let t = s.split(' ').filter(w => w && !GENERIC.has(w));
   const joined = t.join(' ');
-  if (Object.hasOwn(ALIASES, joined)) t = ALIASES[joined].split(' ');
+  const aliases = sport === 'dota2' && Object.hasOwn(DOTA_ALIASES, joined) ? DOTA_ALIASES : ALIASES;
+  if (Object.hasOwn(aliases, joined)) t = aliases[joined].split(' ');
   return t;
 }
 
@@ -40,8 +43,8 @@ export function tokens(name) {
  * How sure we are that two names are the same team: 1 = certain, 0 = different.
  * Values between 0.8 and 1 are "probably" and must not be used for arbs on their own.
  */
-export function teamScore(a, b) {
-  const ta = tokens(a), tb = tokens(b);
+export function teamScore(a, b, sport) {
+  const ta = tokens(a, sport), tb = tokens(b, sport);
   if (!ta.length || !tb.length) return 0;
   const ja = ta.join(' '), jb = tb.join(' ');
   if (ja === jb) return 1;

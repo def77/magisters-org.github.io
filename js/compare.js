@@ -34,8 +34,8 @@ export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes =
       if (p.start == null || d.start == null) continue;
       const dtMin = Math.abs(p.start - d.start) / 60e3;
       if (!Number.isFinite(dtMin) || dtMin > maxHours * 60) continue;
-      const straight = [teamScore(p.teams[0], d.teams[0]), teamScore(p.teams[1], d.teams[1])];
-      const crossed = [teamScore(p.teams[0], d.teams[1]), teamScore(p.teams[1], d.teams[0])];
+      const straight = [teamScore(p.teams[0], d.teams[0], p.sport), teamScore(p.teams[1], d.teams[1], p.sport)];
+      const crossed = [teamScore(p.teams[0], d.teams[1], p.sport), teamScore(p.teams[1], d.teams[0], p.sport)];
       const s = Math.min(...straight), c = Math.min(...crossed);
       if (Math.max(s, c) < 0.85) continue;
       cands.push({ duel: d, perm: s >= c ? [0, 1] : [1, 0], score: Math.max(s, c), ambiguous: Math.min(s, c) >= 0.85, dtMin });

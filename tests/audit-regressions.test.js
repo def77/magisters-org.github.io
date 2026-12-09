@@ -8,6 +8,14 @@ import { calcArb } from '../js/calc.js';
 const now = Date.parse('2026-12-07T12:00:00Z');
 const start = new Date(now + 3600e3);
 const event = (id, teams = ['Alpha', 'Bravo']) => ({ id, teams, start });
+
+test('DreamLeague: Dota abbreviations pair with the full Duel names in either order', () => {
+  const poly = { ...event('dota2-ty-konca-2026-12-09', ['TY', 'KONCA']), sport: 'dota2' };
+  const duel = event('2741834692465565711', ['DO KONCA', 'Team Yandex']);
+  assert.deepEqual(matchGames([poly], [duel]).pairs[0]?.perm, [1, 0]);
+  assert.equal(matchGames([{ ...poly, sport: 'cs2' }], [duel]).pairs.length, 0);
+  assert.equal(teamScore('TY Academy', 'Team Yandex', 'dota2'), 0);
+});
 const key = 'win|match|maps|0';
 const pair = {
   poly: { ...event('p'), markets: new Map([[key, { key, kind: 'win', scope: 'match', outs: [{ token: 'a', minSize: 5, fee: { rate: 0.05 } }, { token: 'b' }] }]]) },

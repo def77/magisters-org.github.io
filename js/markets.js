@@ -86,11 +86,11 @@ function feeOf(m) {
 const BEYOND_90 = /extra[- ]time|penalt(y|ies) shoot|advance|qualif/i;
 
 /** Index of a team in `teams` for an outcome name; exact name first, then a certain match only. */
-function teamIndex(teams, name) {
+function teamIndex(teams, name, sport) {
   const n = String(name || '').trim();
   const exact = teams.findIndex(t => t === n);
   if (exact >= 0) return exact;
-  const s = teams.map(t => teamScore(t, n));
+  const s = teams.map(t => teamScore(t, n, sport));
   const best = s.indexOf(Math.max(...s));
   return s[best] === 1 && s[1 - best] < 1 ? best : -1;
 }
@@ -165,7 +165,7 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
       if (over < 0 || under < 0) continue;
       sides = [polyLeg(m, tokens, over, `Больше ${line}`), polyLeg(m, tokens, under, `Меньше ${line}`)];
     } else {
-      const idx = outs.map(o => teamIndex(teams, o));
+      const idx = outs.map(o => teamIndex(teams, o, sportId));
       if (idx[0] < 0 || idx[1] < 0 || idx[0] === idx[1]) continue; // outcome names must be the two teams
       sides = [];
       if (spec.kind === 'hcp') {
