@@ -968,6 +968,33 @@ $('#jCsv').addEventListener('click', () => {
   a.download = `journal-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
 });
 $('#scanBtn').addEventListener('click', fullScan);
+$('#duelLookup').addEventListener('submit', async e => {
+  e.preventDefault();
+  const input = $('#duelLookupId').value.trim(), out = $('#duelLookupResult');
+  let id = /^\d{1,24}$/.test(input) ? input : null;
+  if (!id) {
+    try {
+      const url = new URL(input);
+      if (url.origin === 'https://duel.com') id = url.searchParams.get('bt-path')?.match(/-(\d{1,24})\/?$/)?.[1];
+    } catch { /* Invalid URL is reported below. */ }
+  }
+  if (!id) { out.textContent = 'Введите ссылку duel.com или числовой ID матча.'; return; }
+  if (!needKey()) { out.textContent = 'В настройках нужен ключ DuelAPI.'; return; }
+  const button = e.currentTarget.querySelector('button');
+  button.disabled = true;
+  out.textContent = 'Запрашиваю запись DuelAPI…';
+  try {
+    const data = await api.event(id);
+    state.spent = api.spent;
+    renderCredits();
+    const event = (Array.isArray(data) ? data : [data]).find(item => String(item?.id) === id);
+    if (!event) { out.textContent = 'DuelAPI не вернул запись с этим ID.'; return; }
+    const reason = duelScheduleSkip(event, Date.now());
+    out.textContent = `${event.home_team || '—'} — ${event.away_team || '—'} · начало ${event.commence_time ?? '—'} · статус ${event.status ?? '—'} · live ${event.live ?? '—'} · ${reason || 'прошёл прематчевый фильтр'}`;
+  } catch (error) {
+    out.textContent = [404, 410].includes(error.status) ? 'Запись недоступна через DuelAPI.' : `Запрос не выполнен${error.status ? ' (' + error.status + ')' : ''}.`;
+  } finally { button.disabled = false; }
+});
 $('#tgTest').addEventListener('click', async () => {
   readForm();
   if (!S.tgToken || !S.tgChat) return log('Telegram: вставьте токен бота и chat id', 'warn');

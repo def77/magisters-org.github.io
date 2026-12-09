@@ -151,6 +151,11 @@
         </section>
 
         <section id="tab-games" class="panel hidden">
+          <form id="duelLookup">
+            <label>Ссылка на матч Duel или его ID <input id="duelLookupId" required></label>
+            <button type="submit">Проверить матч Duel</button>
+            <output id="duelLookupResult" aria-live="polite"></output>
+          </form>
           <h4>Сопоставлены</h4>
           <table class="grid"><thead><tr><th>Начало</th><th>Биржа</th><th>Duel</th><th>Общих рынков</th></tr></thead><tbody id="pairBody"></tbody></table>
           <h4>Под вопросом — вилки по ним не ищутся</h4>
