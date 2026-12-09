@@ -1,6 +1,16 @@
 // Arb calculator: Polymarket shares on one side, a Duel stake on the other.
 import { polyCost, receivedFraction } from './compare.js';
 
+export function bookResult(row) {
+  if (!row?.arb) return null;
+  return {
+    shares: row.polyShares, grossShares: row.grossShares, price: row.averagePrice,
+    polyUsd: row.polyUsd, duelStake: row.duelStake, feeUsd: row.feeUsd,
+    total: row.spent, worst: row.profitUsd, worstPct: row.profitPct,
+    winPoly: row.polyShares - row.spent, winDuel: row.duelStake * row.duelLeg.price - row.spent,
+  };
+}
+
 /**
  * input: { price, fee, extraPct, odds, mode: 'bank'|'poly'|'duel', amount, roundDuel }
  *   mode 'bank': amount = total money for both legs

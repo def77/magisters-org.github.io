@@ -1,4 +1,6 @@
 // Network: Polymarket (Gamma + CLOB, free) and DuelAPI (paid in credits).
+import { bookLevels, epochMs } from './books.js';
+
 const GAMMA = 'https://gamma-api.polymarket.com';
 const CLOB = 'https://clob.polymarket.com';
 const DUEL = 'https://api.duelapi.com';
@@ -52,7 +54,8 @@ export async function polyBooks(tokens) {
     const receivedAt = Date.now();
     for (const b of data || []) {
       if (chunk.includes(b.asset_id) && Array.isArray(b.asks) && Array.isArray(b.bids)) {
-        map.set(b.asset_id, { asks: b.asks, bids: b.bids, minSize: +b.min_order_size, receivedAt });
+        map.set(b.asset_id, { asks: bookLevels(b.asks, 'asks'), bids: bookLevels(b.bids, 'bids'),
+          minSize: +b.min_order_size, receivedAt, sourceAt: epochMs(b.timestamp) });
       }
     }
   }

@@ -99,6 +99,18 @@ test('one close kickoff and a nearby repeat go to manual review', () => {
   assert.equal(result.doubt.length, 1);
 });
 
+test('a partial team name requires a nonempty matching competition or a known alias', () => {
+  const p = { ...event('p', ['Liverpool', 'Nacional']), tournament: 'League A' };
+  const d = { ...event('d', ['Liverpool Montevideo', 'Nacional']), tournament: 'League B' };
+  for (const tournament of ['League B', '', undefined]) {
+    const result = matchGames([p], [{ ...d, tournament }]);
+    assert.equal(result.pairs.length, 0);
+    assert.match(result.doubt[0].why, /турнир/);
+  }
+  assert.equal(matchGames([p], [{ ...d, tournament: ' LEAGUE  A ' }]).pairs.length, 1);
+  assert.equal(matchGames([event('p', ['NAVI', 'Bravo'])], [event('d', ['Natus Vincere', 'Bravo'])]).pairs.length, 1);
+});
+
 test('unrelated Polymarket pages with the same teams and kickoff stay separate', () => {
   const a = { ...event('p1'), profile: 'soccer', sport: 'epl', slug: 'first-event', markets: new Map() };
   const b = { ...a, id: 'p2', slug: 'other-event' };

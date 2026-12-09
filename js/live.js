@@ -1,5 +1,6 @@
 // Polymarket order books in real time over the public CLOB WebSocket (free).
 // Server sends a full "book" per token, then "price_change" for every level that changes.
+import { epochMs, bookLevels } from './books.js';
 const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 
 /** Local order book: asks/bids as Map(price -> size). */
@@ -7,9 +8,9 @@ export class Book {
   constructor() { this.asks = new Map(); this.bids = new Map(); this.ts = 0; this.receivedAt = 0; this.minSize = null; }
   snapshot(msg) {
     if (+msg.timestamp > 0 && +msg.timestamp < this.ts) return;
-    this.asks = new Map((msg.asks || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
-    this.bids = new Map((msg.bids || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
-    this.ts = +msg.timestamp || this.ts;
+    this.asks = new Map(bookLevels(msg.asks || [], 'asks').map(l => [l.price, l.size]));
+    this.bids = new Map(bookLevels(msg.bids || [], 'bids').map(l => [l.price, l.size]));
+    this.ts = +msg.timestamp || 0;
     this.receivedAt = Date.now();
     this.minSize = +msg.min_order_size || null;
   }
@@ -28,6 +29,7 @@ export class Book {
   /** Asks cheapest first, in the shape the REST /books endpoint returns. */
   askLevels() { return [...this.asks].sort((a, b) => a[0] - b[0]).map(([price, size]) => ({ price, size })); }
   bidLevels() { return [...this.bids].sort((a, b) => b[0] - a[0]).map(([price, size]) => ({ price, size })); }
+  get sourceAt() { return epochMs(this.ts); }
 }
 
 /** Apply one WebSocket message (object or array) to a Map(token -> Book). Returns the tokens that changed. */
@@ -120,5 +122,5 @@ export class PolyStream {
     this.onStatus('off');
   }
   /** Map(token -> { asks, bids }) for compare.js, only for books we hold a snapshot of. */
-  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels(), receivedAt: b.receivedAt, minSize: b.minSize }])); }
+  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels(), receivedAt: b.receivedAt, sourceAt: b.sourceAt, minSize: b.minSize }])); }
 }

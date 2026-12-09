@@ -1,0 +1,5 @@
+.env
+.env.*
+!.env.alerts.example
+alerts-state.json
+alerts-state.json.tmp

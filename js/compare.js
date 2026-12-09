@@ -23,6 +23,8 @@ export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extr
  * Returns { pairs:[{ poly, duel, perm, score, dtMin }], doubt:[{ poly, duel, why }], unmatched:[poly] }
  *   perm[i] = Polymarket index of Duel team i
  */
+const tournamentName = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+
 export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes = 20, exactMinutes = 30 } = {}) {
   const pairs = [], doubt = [], unmatched = [];
   const claims = new Map(); // Duel id -> every plausible confirmed claim
@@ -44,8 +46,11 @@ export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes =
     const timeLimit = best.score >= 0.98 ? exactMinutes : looseMinutes;
     const sure = best.dtMin <= timeLimit;
     const rival = cands[1] && cands[1].score >= 0.85;
-    if (!sure || rival || best.ambiguous) {
+    const tournament = tournamentName(p.tournament);
+    const partial = best.score < 0.98 && (!tournament || tournament !== tournamentName(best.duel.tournament));
+    if (!sure || rival || best.ambiguous || partial) {
       let why = 'разное время начала';
+      if (partial) why = 'частичное название команды, турнир не подтверждён';
       if (best.ambiguous) why = 'неоднозначный порядок команд';
       if (rival) why = 'несколько похожих матчей на Duel';
       doubt.push({ poly: p, ...best, why });
@@ -255,11 +260,18 @@ export function sizing(row, levels, s = {}) {
     const netSize = level.size * fraction;
     maxShares += netSize;
     maxBank += netSize * combined;
-    const fill = Math.min(netSize, Math.max(0, bank - plannedSpend) / combined);
+    const budgetCost = s.budgetMode === 'poly' ? q : s.budgetMode === 'duel' ? row.qDuel : combined;
+    const fill = Math.min(netSize, Math.max(0, bank - plannedSpend) / budgetCost);
     costs.push({ size: fill, price: level.price, q, fraction });
-    plannedSpend += fill * combined;
+    plannedSpend += fill * budgetCost;
   }
-  const polyShares = Math.floor(costs.reduce((sum, level) => sum + level.size, 0) * 100) / 100;
+  let shares = costs.reduce((sum, level) => sum + level.size, 0);
+  let duelStake;
+  if (s.roundDuel > 0) {
+    duelStake = Math.floor(shares * row.qDuel / s.roundDuel + 1e-12) * s.roundDuel;
+    shares = Math.min(shares, duelStake * row.duelLeg.price);
+  }
+  const polyShares = Math.floor(shares * 100) / 100;
   let remaining = polyShares, polyUsd = 0, feeUsd = 0, grossPremium = 0, grossShares = 0;
   for (const level of costs) {
     const fill = Math.min(remaining, level.size);
@@ -269,7 +281,7 @@ export function sizing(row, levels, s = {}) {
     grossPremium += fill / level.fraction * level.price;
     feeUsd += fill * (level.q - level.price);
   }
-  const duelStake = Math.floor(polyShares * row.qDuel * 100) / 100;
+  duelStake ??= Math.floor(polyShares * row.qDuel * 100) / 100;
   const payout = Math.min(polyShares, duelStake * row.duelLeg.price);
   const spent = polyUsd + duelStake;
   return {
@@ -278,4 +290,19 @@ export function sizing(row, levels, s = {}) {
     profitUsd: payout - spent, maxShares, maxBank, bankTooBig: bank > maxBank,
     belowMin: polyShares < (row.polyLeg.minSize ?? 0) ? row.polyLeg.minSize : null,
   };
+}
+
+/** One event per venue may claim a Duel fixture, even across different series. */
+export function partitionVenueClaims(pairs) {
+  const groups = new Map(), accepted = [], conflicts = [];
+  for (const pair of pairs) {
+    const key = JSON.stringify([pair.poly.src, pair.dSport, pair.duel.id]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(pair);
+  }
+  for (const list of groups.values()) {
+    if (list.length === 1) accepted.push(list[0]);
+    else conflicts.push(...list);
+  }
+  return { accepted, conflicts };
 }

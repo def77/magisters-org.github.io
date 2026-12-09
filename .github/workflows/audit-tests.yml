@@ -2,8 +2,8 @@ name: Audit tests
 on:
   push:
     branches:
-      - audit/github-actions-tests-20261207
-      - audit/arb-correctness-20261207
+      - master
+      - 'audit/**'
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,4 +18,4 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
-      - run: for file in js/*.js; do node --check "$file" || exit 1; done
+      - run: for file in js/*.js scripts/*.js; do node --check "$file" || exit 1; done

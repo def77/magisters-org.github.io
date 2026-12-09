@@ -170,6 +170,8 @@ pre#log .warn { color: var(--warn); } pre#log .error { color: var(--bad); } pre#
 .cp-go { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .cp-go a, .cp-go button { text-align: center; padding: 8px; border-radius: 8px; font-weight: 600; font-size: 13px; text-decoration: none; }
 .cp-go .wide { grid-column: 1 / -1; }
+.cp-check { width: 100%; margin: 12px 0 6px; padding: 9px; font-weight: 650; }
+#cpState { font-variant-numeric: tabular-nums; }
 
 /* ---------- settings drawer (all screens) ---------- */
 .shade { position: fixed; inset: 0; background: rgba(15,23,42,.35); z-index: 19; }
@@ -270,3 +272,13 @@ select.j-res { padding: 3px 4px; font-size: 12px; }
 .calc-foot .go { margin: 0; }
 #themeBtn::before { content: '☾'; font-size: 17px; }
 :root[data-theme="dark"] #themeBtn::before { content: '☀'; }
+
+.source-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 20px 10px;
+}
+@media (max-width: 760px) {
+  .source-status { padding: 0 12px 8px; }
+}

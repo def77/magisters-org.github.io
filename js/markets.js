@@ -185,10 +185,12 @@ export function parsePolyEvent(ev, sport, now = Date.now()) {
   const cut = full.indexOf(' - ');
   const matchTitle = cut > 0 ? full.slice(0, cut) : full;
   const bestOf = profile === 'esports' ? /\(BO([1-9]\d*)\)\s*$/i.exec(matchTitle)?.[1] : null;
+  const league = profile === 'basketball' && /^nba-/.test(ev.slug) ? 'NBA'
+    : profile === 'hockey' && /^nhl-/.test(ev.slug) ? 'NHL' : '';
   return {
     src: 'poly', sport: sportId, profile, id: String(ev.id), slug: ev.slug,
     title: matchTitle.replace(/\s*\(BO\d+\)\s*$/i, ''),
-    tournament: cut > 0 ? full.slice(cut + 3) : '',
+    tournament: league || (cut > 0 ? full.slice(cut + 3) : ''),
     url: `https://polymarket.com/event/${ev.slug}`, start, teams, markets, marketConflicts, bestOf: bestOf ? +bestOf : null,
   };
 }
