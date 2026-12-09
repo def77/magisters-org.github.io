@@ -22,20 +22,17 @@ const ALIASES = {
   'big': 'big', 'ence': 'ence', 'ef': 'eternal fire', 'gl': 'gamerlegion', 'ihc': 'ihc',
 };
 
-const DOTA_ALIASES = { ty: 'yandex', konca: 'do konca' };
-
-export function tokens(name, sport) {
+export function tokens(name) {
   const s = String(name || '')
-    .normalize('NFD').replace(/\p{M}/gu, '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/\.(?=\w)/g, '') // "FORZE.R" stays one word, "bc.game" -> "bcgame"
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
     .trim();
   let t = s.split(' ').filter(w => w && !GENERIC.has(w));
   const joined = t.join(' ');
-  const aliases = sport === 'dota2' && Object.hasOwn(DOTA_ALIASES, joined) ? DOTA_ALIASES : ALIASES;
-  if (Object.hasOwn(aliases, joined)) t = aliases[joined].split(' ');
+  if (ALIASES[joined]) t = ALIASES[joined].split(' ');
   return t;
 }
 
@@ -43,16 +40,16 @@ export function tokens(name, sport) {
  * How sure we are that two names are the same team: 1 = certain, 0 = different.
  * Values between 0.8 and 1 are "probably" and must not be used for arbs on their own.
  */
-export function teamScore(a, b, sport) {
-  const ta = tokens(a, sport), tb = tokens(b, sport);
+export function teamScore(a, b) {
+  const ta = tokens(a), tb = tokens(b);
   if (!ta.length || !tb.length) return 0;
   const ja = ta.join(' '), jb = tb.join(' ');
   if (ja === jb) return 1;
+  if (ta.join('') === tb.join('')) return 0.98; // "ex RUSTEC" vs "exRUSTEC"
   const sa = new Set(ta), sb = new Set(tb);
   const onlyA = ta.filter(w => !sb.has(w)), onlyB = tb.filter(w => !sa.has(w));
   // an extra roster word on one side means academy / second team: never the same team
   if ([...onlyA, ...onlyB].some(w => ROSTER_WORDS.has(w))) return 0;
-  if (ta.join('') === tb.join('')) return 0.98; // "ex RUSTEC" vs "exRUSTEC"
   if (!onlyA.length || !onlyB.length) {
     // one name contains the other: "Aurora" vs "Aurora Gaming" (generic already removed) or "Spirit" vs "Team Spirit"
     const extra = onlyA.length + onlyB.length;

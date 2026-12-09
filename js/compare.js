@@ -8,12 +8,9 @@ import { marketKey, marketLabel, signed } from './markets.js';
  * Polymarket taker fee per share: rate * (p * (1 - p)) ^ exponent (USDC, on top of the price).
  * Sports at rate 0.05: $1.25 per 100 shares at p = 0.50.
  */
-// Predict.fun withholds outcome shares on a taker buy.
-export const receivedFraction = (p, fee) => fee?.model === 'predict' ? 1 - fee.rate * Math.min(p, 1 - p) / p : 1;
-export const polyFee = (p, fee) => fee?.model === 'predict' ? p / receivedFraction(p, fee) - p
-  : fee?.rate ? fee.rate * Math.pow(p * (1 - p), fee.exponent ?? 1) : 0;
-/** Cost of one net share that pays $1, fee included. */
-export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extraPct / (100 * receivedFraction(p, fee));
+export const polyFee = (p, fee) => (fee && fee.rate ? fee.rate * Math.pow(p * (1 - p), fee.exponent ?? 1) : 0);
+/** Cost of one share that pays $1, fee included. */
+export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extraPct / 100;
 
 /* -------------------------------- matching -------------------------------- */
 
@@ -23,42 +20,39 @@ export const polyCost = (p, fee, extraPct = 0) => p + polyFee(p, fee) + p * extr
  * Returns { pairs:[{ poly, duel, perm, score, dtMin }], doubt:[{ poly, duel, why }], unmatched:[poly] }
  *   perm[i] = Polymarket index of Duel team i
  */
-export const MATCH_MAX_HOURS = 6;
-
-export function matchGames(polyGames, duelEvents, { maxHours = MATCH_MAX_HOURS, looseMinutes = 60 } = {}) {
+export function matchGames(polyGames, duelEvents, { maxHours = 3, looseMinutes = 20 } = {}) {
   const pairs = [], doubt = [], unmatched = [];
-  const claims = new Map(); // Duel id -> every plausible confirmed claim
+  const taken = new Map(); // duel id -> pair, to catch two Polymarket games claiming one event
   for (const p of polyGames) {
     const cands = [];
     for (const d of duelEvents) {
-      if (p.start == null || d.start == null) continue;
       const dtMin = Math.abs(p.start - d.start) / 60e3;
-      if (!Number.isFinite(dtMin) || dtMin > maxHours * 60) continue;
-      const straight = [teamScore(p.teams[0], d.teams[0], p.sport), teamScore(p.teams[1], d.teams[1], p.sport)];
-      const crossed = [teamScore(p.teams[0], d.teams[1], p.sport), teamScore(p.teams[1], d.teams[0], p.sport)];
+      if (dtMin > maxHours * 60) continue;
+      const straight = [teamScore(p.teams[0], d.teams[0]), teamScore(p.teams[1], d.teams[1])];
+      const crossed = [teamScore(p.teams[0], d.teams[1]), teamScore(p.teams[1], d.teams[0])];
       const s = Math.min(...straight), c = Math.min(...crossed);
       if (Math.max(s, c) < 0.85) continue;
-      cands.push({ duel: d, perm: s >= c ? [0, 1] : [1, 0], score: Math.max(s, c), ambiguous: Math.min(s, c) >= 0.85, dtMin });
+      cands.push({ duel: d, perm: s >= c ? [0, 1] : [1, 0], score: Math.max(s, c), dtMin });
     }
     if (!cands.length) { unmatched.push(p); continue; }
     cands.sort((a, b) => b.score - a.score || a.dtMin - b.dtMin);
     const best = cands[0];
-    const sure = best.score >= 0.98 || best.dtMin <= looseMinutes;
-    const rival = cands.slice(1).some(candidate => candidate.score >= 0.98 || candidate.dtMin <= looseMinutes);
-    if (!sure || rival || best.ambiguous) {
-      let why = 'разное время начала';
-      if (best.ambiguous) why = 'неоднозначный порядок команд';
-      if (rival) why = 'несколько похожих матчей на Duel';
-      doubt.push({ poly: p, ...best, why });
+    const sure = best.score >= 0.98 || (best.score >= 0.85 && best.dtMin <= looseMinutes);
+    const rival = cands[1] && cands[1].score >= 0.85;
+    if (!sure || rival) {
+      doubt.push({ poly: p, duel: best.duel, score: best.score, dtMin: best.dtMin, why: rival ? 'несколько похожих матчей на Duel' : 'названия совпадают не полностью' });
       continue;
     }
-    const group = claims.get(best.duel.id) || [];
-    group.push({ poly: p, ...best });
-    claims.set(best.duel.id, group);
-  }
-  for (const group of claims.values()) {
-    if (group.length === 1) pairs.push(group[0]);
-    else for (const pair of group) doubt.push({ ...pair, why: 'на один матч Duel претендуют несколько матчей Polymarket' });
+    if (taken.has(best.duel.id)) {
+      const other = taken.get(best.duel.id);
+      pairs.splice(pairs.indexOf(other), 1);
+      doubt.push({ poly: other.poly, duel: best.duel, score: other.score, dtMin: other.dtMin, why: 'на один матч Duel претендуют два матча Polymarket' });
+      doubt.push({ poly: p, duel: best.duel, score: best.score, dtMin: best.dtMin, why: 'на один матч Duel претендуют два матча Polymarket' });
+      continue;
+    }
+    const pair = { poly: p, duel: best.duel, ...best };
+    taken.set(best.duel.id, pair);
+    pairs.push(pair);
   }
   return { pairs, doubt, unmatched };
 }
@@ -77,7 +71,7 @@ export function toPolyFrame(m, perm) {
 
 /* ---------------------------------- arbs ---------------------------------- */
 
-const levelsOf = list => (list || []).map(a => ({ price: +a.price, size: +a.size })).filter(a => a.price > 0 && a.price < 1 && Number.isFinite(a.size) && a.size > 0);
+const levelsOf = list => (list || []).map(a => ({ price: +a.price, size: +a.size })).filter(a => a.price > 0 && a.size > 0);
 /** books: Map(token -> { asks, bids }) — a bare asks array is accepted too. */
 const sideOf = (books, token, side) => { const b = books?.get(token); return !b ? null : Array.isArray(b) ? (side === 'asks' ? b : null) : b[side]; };
 
@@ -88,19 +82,10 @@ const sideOf = (books, token, side) => { const b = books?.get(token); return !b 
 function askOf(leg, books) {
   const asks = sideOf(books, leg.token, 'asks');
   if (asks) {
-    const levels = levelsOf(asks).sort((a, b) => a.price - b.price);
+    const levels = asks.map(a => ({ price: +a.price, size: +a.size })).filter(a => a.price > 0 && a.size > 0).sort((a, b) => a.price - b.price);
     return levels.length ? { price: levels[0].price, levels, fromBook: true } : null;
   }
-  return leg.gammaAsk > 0 && leg.gammaAsk < 1 ? { price: leg.gammaAsk, levels: null, fromBook: false } : null;
-}
-
-function mapSettlementRisk(game, market) {
-  if (game.profile !== 'esports' || !market.scope.startsWith('map')) return null;
-  const map = +market.scope.slice(3);
-  const knownFormat = Number.isSafeInteger(game.bestOf) && game.bestOf > 0 && game.bestOf % 2 === 1;
-  if (!knownFormat && map > 1) return 'формат серии не подтверждён: карта может не сыграть';
-  if (knownFormat && map > (game.bestOf + 1) / 2) return 'карта может не сыграть: проверьте правила расчёта';
-  return null;
+  return leg.gammaAsk > 0 ? { price: leg.gammaAsk, levels: null, fromBook: false } : null;
 }
 
 const sideLabel = (m, teams, i) => {
@@ -122,37 +107,27 @@ export function comparePair(pair, books, s = {}, now = Date.now()) {
   for (const pm of poly.markets.values()) {
     const dm = duelMarkets.get(pm.key);
     if (!dm) continue;
-    const risk = mapSettlementRisk(poly, pm);
     for (const i of [0, 1]) {
       const pLeg = pm.outs[i], dLeg = dm.outs[1 - i];
-      if (!pLeg || !dLeg || !Number.isFinite(dLeg.price) || dLeg.price <= 1) continue;
       const ask = askOf(pLeg, books);
-      if (!ask) continue;
+      if (!ask || !dLeg) continue;
       const row = {
         id: `${poly.id}|${pm.key}|${i}`, pi: i, poly, duel, market: pm, label: marketLabel(pm), score: pair.score,
         pSide: sideLabel(pm, poly.teams, i), dSide: sideLabel(pm, poly.teams, 1 - i),
-        polyLeg: { ...pLeg, price: ask.price, fromBook: ask.fromBook, minSize: Math.max(pLeg.minSize || 0, books?.get(pLeg.token)?.minSize || 0) },
+        polyLeg: { ...pLeg, price: ask.price, fromBook: ask.fromBook },
         duelLeg: { ...dLeg },
         qPoly: polyCost(ask.price, pLeg.fee, s.extraPolyPct), qDuel: 1 / dLeg.price,
       };
-      const stale = isStale(dLeg.updated ?? duel.updated, s.maxAgeMin, now);
+      const stale = isStale(dLeg.updated || duel.updated, s.maxAgeMin, now);
       row.sum = row.qPoly + row.qDuel;
       row.profitPct = (1 / row.sum - 1) * 100;
       row.problems = [];
       if (ask.price < minPrice || ask.price > maxPrice) row.problems.push(`цена Polymarket ${ask.price} — рынок почти решён`);
-      if (stale) row.problems.push('нет свежей отметки времени коэффициента Duel');
-      if (pLeg.feeUnknown) row.problems.push('неизвестна комиссия площадки');
-      if (s.settlementRisk) row.problems.push(s.settlementRisk);
-      if (risk) row.problems.push(risk);
-      if (!ask.fromBook) row.problems.push('нет стакана, цена из Gamma');
-      if (row.sum < 1 && !row.problems.length) {
-        Object.assign(row, sizing(row, ask.levels, s));
-        if (!row.polyShares || row.belowMin) row.problems.push('недостаточно акций в пределах порога доходности и минимума заявки');
-        if (row.grossPremium < (pLeg.minOrderValue ?? 0)) row.problems.push('сумма заявки меньше минимума площадки');
-        if (row.spent) row.profitPct = row.profitUsd / row.spent * 100;
-      }
-      row.arb = row.profitPct > 0 && row.profitPct >= (s.minProfit ?? 0) && !row.problems.length;
+      if (stale) row.problems.push(`коэффициент Duel старше ${s.maxAgeMin} мин`);
+      if (!ask.fromBook) row.problems.push('нет стакана Polymarket, цена из Gamma');
+      row.arb = row.sum < 1 && !row.problems.length;
       row.suspicious = row.arb && row.profitPct > (s.maxProfit ?? 8);
+      if (row.arb) Object.assign(row, sizing(row, ask.levels, s));
       out.push(row);
     }
   }
@@ -163,15 +138,9 @@ export function comparePair(pair, books, s = {}, now = Date.now()) {
  * Stakes for a bankroll, and how much the Polymarket book takes while the arb still gives `minProfit`.
  * Buying N shares on Polymarket pays N if that side wins; the Duel stake is N / odds.
  */
-export const quoteTime = updated => {
-  if (typeof updated === 'number') return updated;
-  return typeof updated === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(updated) ? Date.parse(updated) : NaN;
-};
-
 export function isStale(updated, maxAgeMin, now = Date.now()) {
-  if (!(maxAgeMin > 0)) return false;
-  const ts = quoteTime(updated);
-  return !Number.isFinite(ts) || ts > now || now - ts > maxAgeMin * 60e3;
+  if (!updated || !maxAgeMin) return false;
+  return now - new Date(updated).getTime() > maxAgeMin * 60e3;
 }
 
 /* ------------------------------- value bets -------------------------------- */
@@ -193,8 +162,8 @@ export function fairFromBooks(pm, books) {
   const c = [t0 && t0.mid, t1 && 1 - t1.mid].filter(x => x != null);
   if (!c.length) return null;
   const p0 = c.reduce((a, b) => a + b, 0) / c.length;
-  const spread = Math.max(...[t0, t1].filter(Boolean).map(t => t.spread));
-  const depth = Math.min(...[t0, t1].filter(Boolean).map(t => t.depth)); // weakest book used in the estimate
+  const spread = Math.min(...[t0, t1].filter(Boolean).map(t => t.spread));
+  const depth = Math.max(...[t0, t1].filter(Boolean).map(t => t.depth)); // USD at the best bid / ask
   // bid / ask of each side; a side without its own book is the mirror of the other one
   const quote = i => { const t = i ? t1 : t0, o = i ? t0 : t1; return t ? { bid: t.bid, ask: t.ask } : { bid: 1 - o.ask, ask: 1 - o.bid }; };
   return { p: [p0, 1 - p0], spread, depth, tops: [t0, t1], quote: [quote(0), quote(1)] };
@@ -213,25 +182,23 @@ export function valueBets(pair, books, s = {}, now = Date.now()) {
     const dm = duelMarkets.get(pm.key);
     if (!dm) continue;
     const fair = fairFromBooks(pm, books);
-    const risk = mapSettlementRisk(poly, pm);
     for (const i of [0, 1]) {
       const dLeg = dm.outs[i];
-      if (!dLeg || !Number.isFinite(dLeg.price) || dLeg.price <= 1) continue;
+      if (!dLeg) continue;
       const row = {
         id: `v|${poly.id}|${pm.key}|${i}`, poly, duel, market: pm, label: marketLabel(pm),
         i, side: sideLabel(pm, poly.teams, i), duelLeg: { ...dLeg }, fair, problems: [],
       };
-      if (risk) row.problems.push(risk);
-      if (!fair) { row.problems.push('нет двустороннего стакана'); out.push(row); continue; }
+      if (!fair) { row.problems.push('нет двустороннего стакана Polymarket'); out.push(row); continue; }
       row.p = fair.p[i];
       row.fairOdds = 1 / row.p;
       row.ev = row.p * dLeg.price - 1;
       row.evPct = row.ev * 100;
-      if (fair.spread > maxSpread) row.problems.push(`спред стакана ${fair.spread.toFixed(3)} — цена ненадёжна`);
+      if (fair.spread > maxSpread) row.problems.push(`спред Polymarket ${fair.spread.toFixed(3)} — цена ненадёжна`);
       const minDepth = s.minDepthUsd ?? 20;
-      if (fair.depth < minDepth) row.problems.push(`в стакане у лучших цен меньше ${minDepth} $`);
+      if (fair.depth < minDepth) row.problems.push(`в стакане Polymarket у лучших цен меньше ${minDepth} $`);
       if (row.p < minP || row.p > 1 - minP) row.problems.push('рынок почти решён');
-      if (isStale(dLeg.updated ?? duel.updated, s.maxAgeMin, now)) row.problems.push('нет свежей отметки времени коэффициента Duel');
+      if (isStale(dLeg.updated || duel.updated, s.maxAgeMin, now)) row.problems.push(`коэффициент Duel старше ${s.maxAgeMin} мин`);
       const kelly = row.ev > 0 ? row.ev / (dLeg.price - 1) : 0;
       row.kelly = kelly;
       row.stake = (s.valueBank ?? 1000) * (s.kellyFraction ?? 0.25) * kelly;
@@ -244,61 +211,24 @@ export function valueBets(pair, books, s = {}, now = Date.now()) {
 
 export function sizing(row, levels, s = {}) {
   const bank = s.bankroll ?? 100;
-  const limit = 1 / (1 + (s.minProfit ?? 0) / 100);
-  let plannedSpend = 0, maxShares = 0, maxBank = 0;
-  const costs = [];
-  for (const level of levels) {
-    if (level.price > (s.maxPrice ?? 0.97)) break;
-    const q = polyCost(level.price, row.polyLeg.fee, s.extraPolyPct);
-    const combined = q + row.qDuel;
-    if (combined > limit || combined >= 1) break;
-    const fraction = receivedFraction(level.price, row.polyLeg.fee);
-    const netSize = level.size * fraction;
-    maxShares += netSize;
-    maxBank += netSize * combined;
-    const budgetCost = s.budgetMode === 'poly' ? q : s.budgetMode === 'duel' ? row.qDuel : combined;
-    const fill = Math.min(netSize, Math.max(0, bank - plannedSpend) / budgetCost);
-    costs.push({ size: fill, price: level.price, q, fraction });
-    plannedSpend += fill * budgetCost;
-  }
-  let shares = costs.reduce((sum, level) => sum + level.size, 0);
-  let duelStake;
-  if (s.roundDuel > 0) {
-    duelStake = Math.floor(shares * row.qDuel / s.roundDuel + 1e-12) * s.roundDuel;
-    shares = Math.min(shares, duelStake * row.duelLeg.price);
-  }
-  const polyShares = Math.floor(shares * 100) / 100;
-  let remaining = polyShares, polyUsd = 0, feeUsd = 0, grossPremium = 0, grossShares = 0;
-  for (const level of costs) {
-    const fill = Math.min(remaining, level.size);
-    remaining -= fill;
-    polyUsd += fill * level.q;
-    grossShares += fill / level.fraction;
-    grossPremium += fill / level.fraction * level.price;
-    feeUsd += fill * (level.q - level.price);
-  }
-  duelStake ??= Math.floor(polyShares * row.qDuel * 100) / 100;
-  const payout = Math.min(polyShares, duelStake * row.duelLeg.price);
-  const spent = polyUsd + duelStake;
-  return {
-    payout, polyShares, polyUsd, feeUsd, duelStake, spent,
-    grossShares, grossPremium, averagePrice: grossShares ? grossPremium / grossShares : null,
-    profitUsd: payout - spent, maxShares, maxBank, bankTooBig: bank > maxBank,
-    belowMin: polyShares < (row.polyLeg.minSize ?? 0) ? row.polyLeg.minSize : null,
+  const payout = bank / row.sum;
+  const res = {
+    payout,
+    polyShares: payout, polyUsd: payout * row.qPoly, duelStake: payout * row.qDuel,
+    profitUsd: payout - bank,
   };
-}
-
-/** One event per venue may claim a Duel fixture, even across different series. */
-export function partitionVenueClaims(pairs) {
-  const groups = new Map(), accepted = [], conflicts = [];
-  for (const pair of pairs) {
-    const key = JSON.stringify([pair.poly.src, pair.dSport, pair.duel.id]);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(pair);
+  if (levels) {
+    const limit = 1 / (1 + (s.minProfit ?? 0) / 100);
+    let shares = 0, spend = 0;
+    for (const lv of levels) {
+      const q = polyCost(lv.price, row.polyLeg.fee, s.extraPolyPct);
+      if (q + row.qDuel > limit) break;
+      shares += lv.size; spend += lv.size * q;
+    }
+    res.maxShares = shares;
+    res.maxBank = shares ? spend + shares * row.qDuel : 0;
+    res.bankTooBig = payout > shares;
   }
-  for (const list of groups.values()) {
-    if (list.length === 1) accepted.push(list[0]);
-    else conflicts.push(...list);
-  }
-  return { accepted, conflicts };
+  if (row.polyLeg.minSize && payout < row.polyLeg.minSize) res.belowMin = row.polyLeg.minSize;
+  return res;
 }

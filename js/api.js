@@ -1,20 +1,12 @@
 // Network: Polymarket (Gamma + CLOB, free) and DuelAPI (paid in credits).
-import { bookLevels, epochMs } from './books.js';
-
 const GAMMA = 'https://gamma-api.polymarket.com';
 const CLOB = 'https://clob.polymarket.com';
 const DUEL = 'https://api.duelapi.com';
 
-export async function getJSON(url, init) {
-  const host = new URL(url).host;
-  const signal = AbortSignal.timeout(15_000);
-  let res;
-  try { res = await fetch(url, { ...init, signal }); }
-  catch { throw new Error(`${host}: ${signal.aborted ? 'тайм-аут запроса' : 'ошибка сети'}`); }
+async function getJSON(url, init) {
+  const res = await fetch(url, init);
   let body = null;
-  try { body = await res.json(); } catch {
-    if (res.ok) throw new Error(`${host}: неверный JSON`);
-  }
+  try { body = await res.json(); } catch {}
   if (!res.ok) {
     const e = new Error(`${new URL(url).host} ${res.status}: ${body?.message || body?.error || res.statusText}`);
     e.status = res.status; e.body = body; e.retryAfter = +res.headers.get('retry-after') || null;
@@ -51,13 +43,7 @@ export async function polyBooks(tokens) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(chunk.map(t => ({ token_id: t }))),
     });
-    const receivedAt = Date.now();
-    for (const b of data || []) {
-      if (chunk.includes(b.asset_id) && Array.isArray(b.asks) && Array.isArray(b.bids)) {
-        map.set(b.asset_id, { asks: bookLevels(b.asks, 'asks'), bids: bookLevels(b.bids, 'bids'),
-          minSize: +b.min_order_size, receivedAt, sourceAt: epochMs(b.timestamp) });
-      }
-    }
+    for (const b of data || []) map.set(b.asset_id, { asks: b.asks || [], bids: b.bids || [] });
   }
   return map;
 }
@@ -123,13 +109,8 @@ export class DuelApi {
     }
     for (const id of want) {
       if (got.has(id)) continue;
-      try {
-        const response = await this.event(id);
-        const event = Array.isArray(response) ? response.find(e => String(e?.id) === id) : response;
-        if (event && String(event.id) === id) got.set(id, event);
-      } catch (error) {
-        if (error.status !== 404 && error.status !== 410) throw error;
-      }
+      const e = await this.event(id);
+      got.set(id, Array.isArray(e) ? e[0] : e);
     }
     return [...got.values()];
   }

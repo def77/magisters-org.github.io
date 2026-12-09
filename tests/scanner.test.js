@@ -71,9 +71,9 @@ test('Duel: names, lines and filters', () => {
   assert.equal(d.markets.get('total|match|maps|2.5').outs[0].price, 2.18); // over
   // matches already being played come with live:false but a running status
   const [perfecto, rooster, nicetry, outright] = duel.cs_odds_live_and_outright;
-  assert.match(parseDuelEvent(perfecto, BEFORE).skip, /period/);
-  assert.match(parseDuelEvent(nicetry, BEFORE).skip, /period/);
-  assert.equal(parseDuelEvent(outright, Date.parse('2026-11-18T09:00:00Z')).skip, 'долгосрочный рынок');
+  assert.match(parseDuelEvent(perfecto, BEFORE).skip, /идёт/);
+  assert.match(parseDuelEvent(nicetry, BEFORE).skip, /идёт/);
+  assert.equal(parseDuelEvent(outright, Date.parse('2026-11-18T09:00:00Z')).skip, 'нет рынков на две команды (аутрайт или пусто)');
   assert.ok(rooster);
 });
 
@@ -141,9 +141,8 @@ test('a real arb is found and sized; a near-resolved price is not an arb', () =>
   assert.equal(a.duelLeg.label, 'FORZE Reload');
   const q = polyCost(0.18, ml.outs[1].fee) + 1 / 1.26;
   assert.ok(Math.abs(a.sum - q) < 1e-9);
-  assert.ok(Math.abs(a.polyUsd + a.duelStake - a.spent) < 1e-9);
-  assert.ok(a.spent < 100 && a.bankTooBig);
-  assert.ok(Math.abs(a.polyShares - a.duelStake * 1.26) < 0.013); // Duel stake rounded to cents
+  assert.ok(Math.abs(a.polyUsd + a.duelStake - 100) < 1e-9);
+  assert.ok(Math.abs(a.polyShares - a.duelStake * 1.26) < 1e-9); // same payout either way
   assert.equal(a.maxShares, 50); // the 0.25 level is not an arb any more
   cheap.set(ml.outs[1].token, [{ price: '0.01', size: '500' }]);
   const r2 = comparePair(pairs[0], cheap, {}, BEFORE).find(r => r.market.key === ml.key && r.pSide === 'G2 Ares');

@@ -1,35 +1,25 @@
 // Polymarket order books in real time over the public CLOB WebSocket (free).
 // Server sends a full "book" per token, then "price_change" for every level that changes.
-import { epochMs, bookLevels } from './books.js';
 const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 
 /** Local order book: asks/bids as Map(price -> size). */
 export class Book {
-  constructor() { this.asks = new Map(); this.bids = new Map(); this.ts = 0; this.receivedAt = 0; this.minSize = null; }
+  constructor() { this.asks = new Map(); this.bids = new Map(); this.ts = 0; }
   snapshot(msg) {
-    if (+msg.timestamp > 0 && +msg.timestamp < this.ts) return;
-    this.asks = new Map(bookLevels(msg.asks || [], 'asks').map(l => [l.price, l.size]));
-    this.bids = new Map(bookLevels(msg.bids || [], 'bids').map(l => [l.price, l.size]));
-    this.ts = +msg.timestamp || 0;
-    this.receivedAt = Date.now();
-    this.minSize = +msg.min_order_size || null;
+    this.asks = new Map((msg.asks || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
+    this.bids = new Map((msg.bids || []).map(l => [+l.price, +l.size]).filter(([, s]) => s > 0));
+    this.ts = +msg.timestamp || Date.now();
   }
   /** side SELL = an ask level, BUY = a bid level; size 0 removes the level. */
   change(c, ts) {
-    if (+ts > 0 && +ts < this.ts) return;
-    const type = String(c.side).toUpperCase();
-    if (type !== 'SELL' && type !== 'BUY') return;
-    const side = type === 'SELL' ? this.asks : this.bids;
+    const side = String(c.side).toUpperCase() === 'SELL' ? this.asks : this.bids;
     const p = +c.price, s = +c.size;
-    if (!(p > 0 && p < 1 && Number.isFinite(s) && s >= 0)) return;
     if (s > 0) side.set(p, s); else side.delete(p);
-    this.ts = +ts || this.ts;
-    this.receivedAt = Date.now();
+    this.ts = +ts || Date.now();
   }
   /** Asks cheapest first, in the shape the REST /books endpoint returns. */
   askLevels() { return [...this.asks].sort((a, b) => a[0] - b[0]).map(([price, size]) => ({ price, size })); }
   bidLevels() { return [...this.bids].sort((a, b) => b[0] - a[0]).map(([price, size]) => ({ price, size })); }
-  get sourceAt() { return epochMs(this.ts); }
 }
 
 /** Apply one WebSocket message (object or array) to a Map(token -> Book). Returns the tokens that changed. */
@@ -73,54 +63,31 @@ export class PolyStream {
     if (added || !this.ws) this.connect();
   }
   connect() {
-    const previous = this.ws;
-    this.ws = null;
-    clearInterval(this.ping);
-    this.invalidate();
-    try { previous?.close(); } catch {}
+    try { this.ws?.close(); } catch {}
     const ws = new WebSocket(WS_URL);
     this.ws = ws;
     ws.onopen = () => {
-      if (this.ws !== ws || this.closed) return;
       this.retry = 0; this.onStatus('on');
       ws.send(JSON.stringify({ assets_ids: [...this.tokens], type: 'market' }));
       clearInterval(this.ping); this.ping = setInterval(() => { try { ws.send('PING'); } catch {} }, 10000);
     };
     ws.onmessage = e => {
-      if (this.ws !== ws || this.closed) return;
       let d; try { d = JSON.parse(e.data); } catch { return; } // "PONG"
-      for (const t of applyMessage(this.books, d)) {
-        if (this.tokens.has(t)) this.pending.add(t);
-        else this.books.delete(t);
-      }
+      for (const t of applyMessage(this.books, d)) this.pending.add(t);
       if (!this.raf) this.raf = (globalThis.requestAnimationFrame || (f => setTimeout(f, 50)))(() => {
         this.raf = null; const ch = this.pending; this.pending = new Set(); if (ch.size) this.onChange(ch);
       });
     };
     ws.onclose = () => {
-      if (this.ws !== ws || this.closed) return;
       clearInterval(this.ping);
-      this.invalidate();
+      if (this.ws !== ws || this.closed) return;
       this.onStatus('off');
       const wait = Math.min(30000, 1000 * 2 ** this.retry++);
       setTimeout(() => { if (!this.closed && this.ws === ws) this.connect(); }, wait);
     };
     ws.onerror = () => { try { ws.close(); } catch {} };
   }
-  invalidate() {
-    const tokens = new Set(this.books.keys());
-    this.books.clear();
-    if (tokens.size) this.onChange(tokens);
-  }
-  stop() {
-    this.closed = true;
-    clearInterval(this.ping);
-    const ws = this.ws;
-    this.ws = null;
-    try { ws?.close(); } catch {}
-    this.invalidate();
-    this.onStatus('off');
-  }
+  stop() { this.closed = true; clearInterval(this.ping); try { this.ws?.close(); } catch {} this.ws = null; this.onStatus('off'); }
   /** Map(token -> { asks, bids }) for compare.js, only for books we hold a snapshot of. */
-  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels(), receivedAt: b.receivedAt, sourceAt: b.sourceAt, minSize: b.minSize }])); }
+  levels() { return new Map([...this.books].map(([t, b]) => [t, { asks: b.askLevels(), bids: b.bidLevels() }])); }
 }

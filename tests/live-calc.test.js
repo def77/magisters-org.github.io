@@ -48,13 +48,3 @@ test('calculator: fixed Duel stake, rounding, and a losing combination', () => {
   assert.ok(bad.worst < 0);
   assert.equal(calcArb({ price: 1.2, odds: 2, amount: 10 }), null);
 });
-
-test('an older WebSocket update cannot restore liquidity removed by a newer update', () => {
-  const book = new Book();
-  book.snapshot({ timestamp: '100', asks: [{ price: '0.40', size: '10' }] });
-  book.change({ side: 'SELL', price: '0.40', size: '0' }, '102');
-  book.change({ side: 'SELL', price: '0.40', size: '10' }, '101');
-  book.snapshot({ timestamp: '101', asks: [{ price: '0.40', size: '10' }] });
-  assert.deepEqual(book.askLevels(), []);
-  assert.equal(book.ts, 102);
-});
