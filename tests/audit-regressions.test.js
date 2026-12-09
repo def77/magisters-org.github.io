@@ -93,11 +93,10 @@ test('CLOB minimum size and settlement mismatch both suppress trade signals', ()
   assert.deepEqual(risk.problems, ['разный порядок расчёта']);
 });
 
-test('exact team names do not confirm a match when kickoffs are an hour apart', () => {
+test('original search accepts exact team names when kickoffs are an hour apart', () => {
   const d = { ...event('d'), start: new Date(+start + 60 * 60e3) };
   const result = matchGames([event('p')], [d]);
-  assert.equal(result.pairs.length, 0);
-  assert.match(result.doubt[0].why, /начал/);
+  assert.equal(result.pairs.length, 1);
 });
 
 test('one close kickoff and a nearby repeat go to manual review', () => {
@@ -107,16 +106,11 @@ test('one close kickoff and a nearby repeat go to manual review', () => {
   assert.equal(result.doubt.length, 1);
 });
 
-test('a partial team name requires a nonempty matching competition or a known alias', () => {
-  const p = { ...event('p', ['Liverpool', 'Nacional']), tournament: 'League A' };
-  const d = { ...event('d', ['Liverpool Montevideo', 'Nacional']), tournament: 'League B' };
-  for (const tournament of ['League B', '', undefined]) {
-    const result = matchGames([p], [{ ...d, tournament }]);
-    assert.equal(result.pairs.length, 0);
-    assert.match(result.doubt[0].why, /турнир/);
-  }
-  assert.equal(matchGames([p], [{ ...d, tournament: ' LEAGUE  A ' }]).pairs.length, 1);
-  assert.equal(matchGames([event('p', ['NAVI', 'Bravo'])], [event('d', ['Natus Vincere', 'Bravo'])]).pairs.length, 1);
+test('original search accepts partial names only within 20 minutes', () => {
+  const p = { ...event('p', ['Aurora', 'Bravo']), tournament: 'League A' };
+  const d = { ...event('d', ['Aurora International', 'Bravo']), tournament: 'League B' };
+  assert.equal(matchGames([p], [d]).pairs.length, 1);
+  assert.equal(matchGames([p], [{ ...d, start: new Date(+start + 21 * 60e3) }]).doubt.length, 1);
 });
 
 test('unrelated Polymarket pages with the same teams and kickoff stay separate', () => {
