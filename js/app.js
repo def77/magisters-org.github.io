@@ -2,7 +2,7 @@ import { SPORTS, duelSportFor } from './sports.js';
 import { PredictApi, PREDICT_VARIANTS, parsePredictCategory, predictResult } from './predict.js';
 import { DuelApi, polyEvents, polyBooks, polyMarket } from './api.js';
 import { loadJournal, saveJournal, arbEntry, valueEntry, resultFromMarket, entryPnl, entryClv, journalStats, duelResultLabel, polyResultLabel, toCSV } from './journal.js';
-import { parsePolyEvent, parseDuelEvent, duelEventStub, mergePolyGames } from './markets.js';
+import { parsePolyEvent, parseDuelEvent, duelEventStub, duelScheduleSkip, mergePolyGames } from './markets.js';
 import { matchGames, comparePair, valueBets, toPolyFrame, isStale, quoteTime, partitionVenueClaims } from './compare.js';
 import { PolyStream } from './live.js';
 import { calcArb, bookResult } from './calc.js';
@@ -127,10 +127,19 @@ async function discover() {
     for (const candidate of [dSport, ...alternatives]) {
       if (!duelLists.has(candidate.key)) duelLists.set(candidate.key, await api.events(candidate.key));
       evs = duelLists.get(candidate.key);
-      const eligible = evs.map(e => duelEventStub(e)).filter(Boolean);
+      const now = Date.now(), eligible = [], rejected = new Map();
+      for (const event of evs) {
+        const stub = duelEventStub(event, now);
+        if (stub) eligible.push(stub);
+        else {
+          const reason = duelScheduleSkip(event, now);
+          rejected.set(reason, (rejected.get(reason) || 0) + 1);
+        }
+      }
       stubs = eligible.filter(e => e.start <= horizon + 3 * 3600e3);
       dSport = candidate;
       log(`${sp.label} · DuelAPI [${candidate.key}]: в расписании ${evs.length}, прошли фильтры ${eligible.length}, в окне поиска ${stubs.length}`);
+      if (rejected.size) log(`${sp.label} · отсеяно: ${[...rejected].map(([reason, count]) => `${reason} — ${count}`).join(', ')}`);
       if (stubs.length) break;
     }
     state.eventOrder.set(dSport.key, evs.map(e => String(e.id)));

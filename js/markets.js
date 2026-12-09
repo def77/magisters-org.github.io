@@ -320,10 +320,8 @@ function soccerResult(book, teams, extra) {
 /** One DuelAPI event (with bookmakers) -> game, or { skip: reason }. */
 export function parseDuelEvent(ev, now = Date.now(), profile = 'esports') {
   const start = parseDate(ev.commence_time);
-  if (ev.live) return { skip: 'идёт (live)' };
-  if (ev.status && ev.status !== 'Not started') return { skip: `идёт: ${ev.status}` };
-  if (!start || start.getTime() <= now) return { skip: 'время начала прошло' };
-  if (isVirtual(ev)) return { skip: 'виртуальный матч' };
+  const skip = duelScheduleSkip(ev, now, start);
+  if (skip) return { skip };
   const teams = [String(ev.home_team || '').trim(), String(ev.away_team || '').trim()];
   const book = (ev.bookmakers || []).find(b => b.key === 'duel');
   const markets = new Map(), marketConflicts = new Set();
@@ -370,12 +368,23 @@ export function parseDuelEvent(ev, now = Date.now(), profile = 'esports') {
   };
 }
 
+export function duelScheduleSkip(ev, now, start = parseDate(ev.commence_time)) {
+  const status = String(ev.status ?? '').trim();
+  const live = typeof ev.live === 'string' ? ev.live.trim().toLowerCase() : ev.live;
+  if (live && live !== '0' && live !== 'false') return 'идёт (live)';
+  if (status && status.toLowerCase() !== 'not started') return `статус «${status.slice(0, 60)}»`;
+  if (!start) return 'некорректное время начала';
+  if (+start <= now) return 'время начала прошло';
+  if (!ev.home_team?.trim() || !ev.away_team?.trim()) return 'нет двух команд';
+  if (isVirtual(ev)) return 'виртуальный матч';
+  if (/\bvs\b|winner|award|props/i.test(ev.away_team) && ev.home_team === ev.tournament) return 'долгосрочный рынок';
+  return null;
+}
+
 /** DuelAPI /events item (no odds) — just enough to match games before paying for odds. */
 export function duelEventStub(ev, now = Date.now()) {
   const start = parseDate(ev.commence_time);
-  if (ev.live || (ev.status && ev.status !== 'Not started') || !start || start.getTime() <= now) return null;
-  if (!ev.home_team || !ev.away_team || isVirtual(ev)) return null;
-  if (/\bvs\b|winner|award|props/i.test(`${ev.away_team}`) && ev.home_team === ev.tournament) return null; // outrights
+  if (duelScheduleSkip(ev, now, start)) return null;
   return { src: 'duel', id: String(ev.id), title: `${ev.home_team} vs ${ev.away_team}`, start, teams: [ev.home_team.trim(), ev.away_team.trim()], tournament: ev.tournament || '', marketsCount: ev.markets_count || 0 };
 }
 

@@ -71,9 +71,9 @@ test('Duel: names, lines and filters', () => {
   assert.equal(d.markets.get('total|match|maps|2.5').outs[0].price, 2.18); // over
   // matches already being played come with live:false but a running status
   const [perfecto, rooster, nicetry, outright] = duel.cs_odds_live_and_outright;
-  assert.match(parseDuelEvent(perfecto, BEFORE).skip, /идёт/);
-  assert.match(parseDuelEvent(nicetry, BEFORE).skip, /идёт/);
-  assert.equal(parseDuelEvent(outright, Date.parse('2026-11-18T09:00:00Z')).skip, 'нет рынков на две команды (аутрайт или пусто)');
+  assert.match(parseDuelEvent(perfecto, BEFORE).skip, /period/);
+  assert.match(parseDuelEvent(nicetry, BEFORE).skip, /period/);
+  assert.equal(parseDuelEvent(outright, Date.parse('2026-11-18T09:00:00Z')).skip, 'долгосрочный рынок');
   assert.ok(rooster);
 });
 
